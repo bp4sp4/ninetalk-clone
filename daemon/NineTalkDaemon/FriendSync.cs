@@ -21,13 +21,14 @@ sealed class FriendSync
 
     public bool IsRunning { get { lock (gate) return running is not null; } }
 
-    public (string status, int count, string? error) Status()
+    /// <summary>account: see <see cref="KakaoWindow.Account"/>; null while reading.</summary>
+    public (string status, int count, string? error, string? account) Status()
     {
         lock (gate)
         {
-            if (running is not null) return ("GetKaoFriends", count, null);
+            if (running is not null) return ("GetKaoFriends", count, null, null);
         }
-        return (KakaoWindow.Detect(out _).ToString(), count, lastError);
+        return (KakaoWindow.Detect(out var kakao).ToString(), count, lastError, kakao?.Account);
     }
 
     public (List<FriendName> friends, ReadSummary? summary) Result()

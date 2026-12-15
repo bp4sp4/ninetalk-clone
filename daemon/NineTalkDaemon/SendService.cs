@@ -149,6 +149,7 @@ sealed class SendService
         bool wasChatTab = kakao.ChatTabSelected;
         var s = Native.GetDpiForWindow(kakao.Main) / 96.0;
         string finalState = "done";
+        bool restartSkipped = false;
         Write($"발송 시작: {recipients.Count}명, {settings.IntervalMs}ms 간격"
             + (settings.Restart && settings.SplitCount is int every ? $", {every}명마다 카카오톡 재시작" : "")
             + (attachments.Images.Count > 0 ? $", 이미지 {attachments.Images.Count}장" : "")
@@ -225,7 +226,13 @@ sealed class SendService
 
                 if (settings.Restart && settings.SplitCount is int n && (i + 1) % n == 0)
                 {
-                    var restarted = await KakaoRestart.RestartAsync(m => Write(m));
+                    if (KakaoWindow.RestartWouldMixAccounts())
+                    {
+                        if (!restartSkipped) Write("카카오톡이 여러 개 켜져 있거나 샌드박스 안에 있어 재시작하지 못함, 그대로 계속 보냄");
+                        restartSkipped = true;
+                        continue;
+                    }
+                    var restarted = await KakaoRestart.RestartAsync(m => Write(m), kakao);
                     if (restarted is null) { finalState = "failed"; break; } // the rest goes back to the queue
                     kakao = restarted;
                     // KakaoTalk may come back hidden in the tray; captures need the window shown.

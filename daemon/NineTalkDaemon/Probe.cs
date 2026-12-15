@@ -25,7 +25,7 @@ static class Probe
 
         Print($"main=0x{kakao.Main:X} shown={kakao.MainShown} iconic={Native.IsIconic(kakao.Main)} rect={Native.WindowRect(kakao.Main)}");
         foreach (var child in Native.ChildWindows(kakao.Main))
-            Print($"  0x{child:X} parent=0x{Native.GetParent(child):X} {Native.ClassName(child)} '{Native.WindowText(child)}' wsVisible={Native.HasVisibleStyle(child)} rect={Native.WindowRect(child)}");
+            Print($"  0x{child:X} parent=0x{Native.GetParent(child):X} {Native.RawClassName(child)} '{Native.WindowText(child)}' wsVisible={Native.HasVisibleStyle(child)} rect={Native.WindowRect(child)}");
         Print($"friendTabSelected={kakao.FriendTabSelected}");
 
         using (var full = Capture.Window(kakao.Main))

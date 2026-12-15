@@ -23,6 +23,7 @@ static class Native
     public const uint WM_MOUSEWHEEL = 0x020A;
     public const uint WM_LBUTTONDOWN = 0x0201;
     public const uint WM_LBUTTONUP = 0x0202;
+    public const uint WM_LBUTTONDBLCLK = 0x0203;
     public const uint WM_MOUSEMOVE = 0x0200;
     public const int SW_HIDE = 0;
     public const int SW_SHOWNOACTIVATE = 4;
@@ -44,7 +45,8 @@ static class Native
     [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, string lParam);
-    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    // "W": without it .NET calls SendMessageA, and WM_GETTEXTLENGTH then counts bytes (two per Korean letter).
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     public const uint WM_SETTEXT = 0x000C;
     public const uint WM_GETTEXTLENGTH = 0x000E;
@@ -95,11 +97,24 @@ static class Native
     /// Enter as a real key press would arrive: key down and up with the Enter scan code (0x1C) plus the
     /// WM_CHAR in between. KakaoTalk's chat input ignores a bare WM_KEYDOWN without them.
     /// </summary>
-    public static void PressEnter(IntPtr hwnd)
+    /// <returns>False when Windows did not deliver it (KakaoTalk runs as administrator and this program does not).</returns>
+    public static bool PressEnter(IntPtr hwnd)
     {
-        PostMessage(hwnd, WM_KEYDOWN, (IntPtr)VK_RETURN, (IntPtr)0x001C0001);
+        bool delivered = PostMessage(hwnd, WM_KEYDOWN, (IntPtr)VK_RETURN, (IntPtr)0x001C0001);
         PostMessage(hwnd, WM_CHAR, (IntPtr)'\r', (IntPtr)0x001C0001);
         PostMessage(hwnd, WM_KEYUP, (IntPtr)VK_RETURN, unchecked((IntPtr)0xC01C0001));
+        return delivered;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct GUITHREADINFO { public int cbSize; public uint flags; public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret; public RECT rcCaret; }
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
+
+    /// <summary>The active window of the thread that owns a window, also while that program is in the background.</summary>
+    public static IntPtr ActiveWindowOf(IntPtr hwnd)
+    {
+        var info = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+        return GetGUIThreadInfo(GetWindowThreadProcessId(hwnd, out _), ref info) ? info.hwndActive : IntPtr.Zero;
     }
 
     public static string WindowText(IntPtr hwnd)
@@ -109,7 +124,10 @@ static class Native
         return sb.ToString();
     }
 
-    public static string ClassName(IntPtr hwnd)
+    /// <summary>The window's class as its program named it: Sandboxie's "Sandbox:box::" prefix is left out.</summary>
+    public static string ClassName(IntPtr hwnd) => KakaoNames.BaseClass(RawClassName(hwnd));
+
+    public static string RawClassName(IntPtr hwnd)
     {
         var sb = new StringBuilder(256);
         GetClassName(hwnd, sb, sb.Capacity);
@@ -120,6 +138,19 @@ static class Native
     public static bool HasVisibleStyle(IntPtr hwnd) => (GetWindowLong(hwnd, GWL_STYLE) & WS_VISIBLE) != 0;
 
     public static Rectangle WindowRect(IntPtr hwnd) => GetWindowRect(hwnd, out var r) ? r.ToRectangle() : Rectangle.Empty;
+
+    /// <summary>Every top-level window on this desktop with its process, front to back.</summary>
+    public static List<(IntPtr Window, uint ProcessId)> AllTopLevelWindows()
+    {
+        var list = new List<(IntPtr, uint)>();
+        EnumWindows((h, _) =>
+        {
+            GetWindowThreadProcessId(h, out var p);
+            list.Add((h, p));
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
 
     public static List<IntPtr> TopLevelWindows(uint pid)
     {

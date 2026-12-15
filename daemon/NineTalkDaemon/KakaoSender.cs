@@ -6,7 +6,8 @@ namespace NineTalkDaemon;
 /// Steps (all Win32 messages, no global keyboard/mouse input):
 /// 1. Put the name into the friend tab's search box (WM_SETTEXT) and count the result rows on a capture.
 ///    0 rows → not_found, 2+ rows → duplicate_name; nothing is opened.
-/// 2. Enter in the search box opens the chat with the (single) result.
+/// 2. Enter in the search box opens the chat with the (single) result; pressed again, then the result is
+///    double-clicked, when nothing opens. See <see cref="OpenChatAsync"/>.
 /// 3. The new chat window's title (GetWindowText) must equal the name exactly, else room_mismatch.
 /// 4. The text goes into the chat's RichEdit with EM_REPLACESEL. In dry-run the daemon stops here, clears
 ///    the input and closes the chat. Otherwise the yellow "전송" button is clicked, and an empty input
@@ -72,35 +73,33 @@ static class KakaoSender
             if (rows > 1) return "duplicate_name";
 
             // 2. Open the chat with the single result.
-            var before = ChatWindows(kakao).ToHashSet();
-            Native.PressEnter(kakao.FriendSearchEdit);
-            IntPtr chat = IntPtr.Zero;
-            bool openedByUs = false;
-            for (int i = 0; i < 30 && chat == IntPtr.Zero; i++)
-            {
-                await Task.Delay(100, ct);
-                var now = ChatWindows(kakao);
-                chat = now.FirstOrDefault(h => !before.Contains(h));
-                if (chat != IntPtr.Zero) openedByUs = true;
-                // Already open before: KakaoTalk only brings it forward, so look it up by title.
-                else if (i >= 10) chat = now.FirstOrDefault(h => Native.WindowText(h) == name);
-            }
+            var (chat, openedByUs) = await OpenChatAsync(kakao, name, s, log, ct);
             if (chat == IntPtr.Zero) return "send_failed";
 
+            bool keepOpen = false;
             try
             {
                 // 3. Exact title check.
-                var title = Native.WindowText(chat);
+                var title = kakao.Title(chat);
                 log($"  채팅창 0x{chat:X} {Native.ClassName(chat)} (새로 열림: {openedByUs}), 자식: "
                     + string.Join(", ", Native.ChildWindows(chat).Select(h => Native.ClassName(h)).Distinct()));
                 if (title != name)
                 {
                     log($"  채팅방 제목이 이름과 다름 (제목 {title.Length}자, 이름 {name.Length}자)");
+                    // It may be a chat the user opened meanwhile: not closed on what they are writing.
+                    if (openedByUs && MessageInput(chat) is var box && box != IntPtr.Zero && Native.TextLength(box) > 0)
+                    {
+                        keepOpen = true;
+                        log("  그 채팅창에 쓰던 글이 있어 닫지 않음");
+                    }
                     return "room_mismatch";
                 }
 
-                var input = Native.ChildWindows(chat).FirstOrDefault(h => Native.ClassName(h).StartsWith("RICHEDIT", StringComparison.OrdinalIgnoreCase));
+                // The window can show up a moment before its message box is made.
+                var input = await WaitForAsync<IntPtr>(3000, () => MessageInput(chat) is var box && box != IntPtr.Zero ? box : null) ?? IntPtr.Zero;
                 if (input == IntPtr.Zero) { log("  입력창을 찾지 못함"); return "send_failed"; }
+                // A draft KakaoTalk kept for this chat may be put in just after the box is made.
+                if (openedByUs) await Task.Delay(400, ct);
                 // Someone's unsent draft: never overwrite it or send it along.
                 // A length of 0 is surely empty. A length above 0 may be stale: WM_GETTEXTLENGTH has reported the
                 // last sent text after a send, which would stop every send here. So then the yellow "전송" button
@@ -147,6 +146,19 @@ static class KakaoSender
                     Native.ReplaceText(input, text);
                     await Task.Delay(300, CancellationToken.None);
                     if (Native.TextLength(input) == 0) { PutBack(); return Failed("입력창에 문구가 들어가지 않음"); }
+                    // A draft that turned up after the check above would go out along with our text. Only when both
+                    // are surely there: if the box reads back differently (an emoji kept as a picture), the text is
+                    // sent as before and the lengths are in the log.
+                    var held = InputText.Compare(Native.GetText(input), text);
+                    log($"  입력창 확인: {held} (문구 {text.Length}자, 입력창 {Native.TextLength(input)}자)");
+                    // Other: the draft replaced our text. Only in a chat just opened, where drafts arrive late; in one
+                    // that was open before, the box may still report what was sent last.
+                    if (held == InputText.Held.OursAndMore || (held == InputText.Held.Other && openedByUs))
+                    {
+                        keepOpen = true;
+                        log("  쓰던 글이 들어 있어 보내지 못함 (입력창을 그대로 두고 채팅창을 열어 둠)");
+                        return sentSteps > 0 ? "partial_sent" : "input_not_empty";
+                    }
 
                     // It turns yellow only once KakaoTalk has registered the text, which doubles as a check
                     // that the text really went in.
@@ -231,7 +243,7 @@ static class KakaoSender
             finally
             {
                 // 6. Close what we opened.
-                if (openedByUs) await CloseChatAsync(kakao, chat, log);
+                if (openedByUs && !keepOpen) await CloseChatAsync(kakao, chat, log);
                 await Task.Delay(300, CancellationToken.None);
             }
         }
@@ -241,6 +253,101 @@ static class KakaoSender
             FriendListReader.Click(kakao.ContactView, S(SearchCloseX), S(SearchCloseY));
         }
     }
+
+    const int SecondEnterMs = 3000, DoubleClickMs = 6000;
+
+    /// <summary>
+    /// Opens the chat with the single search result and returns its window (zero when none opened) and whether it
+    /// was opened by this call. Asking more than once is safe: it only opens or brings forward the same chat, and
+    /// the caller checks the title before anything is typed.
+    /// - 0 s: Enter in the search box. 3 s: Enter again. 6 s: double-click on the result row, the way a person
+    ///   opens it. Each only while the chat has not been found.
+    /// - 10 s: given up. It was 3 s with a single Enter, too short for a busy PC, and left no trace in the log.
+    /// Which window is taken: <see cref="ChatPick"/>.
+    /// </summary>
+    static async Task<(IntPtr chat, bool openedByUs)> OpenChatAsync(KakaoWindow kakao, string name, double s, Action<string> log, CancellationToken ct)
+    {
+        // KakaoTalk's visible windows, front to back (its main window included).
+        List<IntPtr> Stack() => Native.TopLevelWindows(kakao.ProcessId).Where(Native.IsWindowVisible).ToList();
+        var stackBefore = Stack();
+        bool WasInFront(IntPtr h) => stackBefore.IndexOf(h) == 0 || Native.ActiveWindowOf(kakao.Main) == h;
+        // In front now: the active window of KakaoTalk's thread, or the topmost (both, because a program in the
+        // background is not always allowed to activate its window). For one that was behind, a window it was
+        // behind must still be there: the window above it merely closing does not mean KakaoTalk raised it.
+        bool InFront(IntPtr h, bool was)
+        {
+            var now = Stack();
+            bool active = Native.ActiveWindowOf(kakao.Main) == h;
+            if (was) return active || now.IndexOf(h) == 0;
+            int at = now.IndexOf(h);
+            if (at < 0) return false; // closed or hidden between the two looks
+            // Minimizing sends a window to the back without hiding it: that is the user's doing, too.
+            return stackBefore.TakeWhile(w => w != h).Any(w => !Native.IsIconic(w) && now.IndexOf(w) is var i && i >= 0 && (active || i > at));
+        }
+
+        var everything = KakaoWindows(kakao).ToHashSet();
+        var before = ChatWindows(kakao).ToDictionary(h => h, WasInFront);
+        List<ChatPick.Seen> Look() => ChatWindows(kakao)
+            .Select(h => new ChatPick.Seen(h, kakao.Title(h), MessageInput(h) != IntPtr.Zero,
+                // A window that was on screen without a title yet is not one we opened.
+                IsNew: !everything.Contains(h), before.ContainsKey(h) && InFront(h, before[h]), before.GetValueOrDefault(h))).ToList();
+
+        var tried = new List<string>();
+        void Enter() => tried.Add(Native.PressEnter(kakao.FriendSearchEdit) ? "Enter" : "Enter(전달 안 됨, 카카오톡이 관리자 권한일 수 있음)");
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Enter();
+        while (true)
+        {
+            await Task.Delay(100, ct);
+            int elapsed = (int)clock.ElapsedMilliseconds;
+            var windows = Look();
+            if (ChatPick.Choose(windows, name, elapsed) is { } found)
+            {
+                if (!found.IsNew) log($"  이미 열려 있던 채팅창을 씀 ({elapsed / 1000.0:F1}초, {string.Join(", ", tried)})");
+                else if (elapsed >= SecondEnterMs) log($"  채팅창이 {elapsed / 1000.0:F1}초 만에 열림 ({string.Join(", ", tried)})");
+                return (found.Window, found.IsNew);
+            }
+            if (elapsed >= ChatPick.GiveUpMs)
+            {
+                // Never titles (friends' names), only their length. Every new window is listed, also one that does
+                // not look like a chat: "nothing opened" and "opened but not recognised" need different fixes.
+                // They are left open: it may be something the user opened.
+                var fresh = KakaoWindows(kakao).Where(h => !everything.Contains(h)).Select(h =>
+                {
+                    var r = Native.WindowRect(h);
+                    return $"{Native.RawClassName(h)} 제목 {Native.WindowText(h).Length}자 {r.Width}x{r.Height} 입력창 {(MessageInput(h) != IntPtr.Zero ? "있음" : "없음")}";
+                });
+                var sameTitle = windows.Where(w => !w.IsNew && w.Title == name).ToList();
+                log($"  채팅창을 열지 못함 ({elapsed / 1000.0:F0}초, {string.Join(", ", tried)}): 열려 있던 창 {before.Count}개"
+                    + (sameTitle.Count > 1 ? $", 같은 제목의 채팅창이 이미 {sameTitle.Count}개 열려 있어 고를 수 없음"
+                        : sameTitle.Count == 1 ? ", 같은 제목의 채팅창이 이미 열려 있지만 카카오톡이 앞으로 가져오지 않아 쓰지 않음" : "")
+                    + $", 새 창 [{string.Join("; ", fresh)}]"
+                    + $", 메인 창 보임={kakao.MainShown} 친구 탭={kakao.FriendTabSelected} 샌드박스={kakao.Sandboxed}");
+                return (IntPtr.Zero, false);
+            }
+            if (tried.Count == 1 && elapsed >= SecondEnterMs) Enter();
+            else if (tried.Count == 2 && elapsed >= DoubleClickMs)
+                tried.Add(DoubleClickResult(kakao, s) ? "더블클릭" : "더블클릭 못 함(검색 결과가 한 줄이 아님)");
+        }
+    }
+
+    /// <summary>Double-clicks the search result beside its picture (the picture itself opens the profile). Only
+    /// when exactly one result is drawn right now.</summary>
+    static bool DoubleClickResult(KakaoWindow kakao, double s)
+    {
+        using var list = Capture.Child(kakao.Main, kakao.FriendSearchList);
+        if (list is null || FriendListReader.SingleRowName(list, s) is not Point at) return false;
+        FriendListReader.Click(kakao.FriendSearchList, at.X, at.Y);
+        var lp = Native.MakeLParam(at.X, at.Y);
+        Native.PostMessage(kakao.FriendSearchList, Native.WM_LBUTTONDBLCLK, (IntPtr)1, lp);
+        Native.PostMessage(kakao.FriendSearchList, Native.WM_LBUTTONUP, IntPtr.Zero, lp);
+        return true;
+    }
+
+    /// <summary>The chat's message box, or zero when the window is not a chat room.</summary>
+    static IntPtr MessageInput(IntPtr window) => Native.ChildWindows(window)
+        .FirstOrDefault(h => Native.ClassName(h).StartsWith("RICHEDIT", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Added to an error code when the whole job should stop (SendService strips it).</summary>
     public const string StopSuffix = "_stop";

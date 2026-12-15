@@ -1,7 +1,7 @@
 // kakao-mac: drives KakaoTalk for Mac through the Accessibility API (no screen capture, no OCR).
 // Used by ../server.mjs, which serves the same local HTTP API as the Windows daemon (DAEMON_API.md).
 //
-//   kakao-mac status                         → {"status": "Ready" | "NotRunning" | "LoggedOut" | "NoAccessibility"}
+//   kakao-mac status                         → {"status": "Ready" | "NotRunning" | "LoggedOut" | "NoAccessibility" | "MultipleKakao"}
 //   kakao-mac friends                        → {"friends": [...names], "kakao_friend_count": 428}
 //   kakao-mac send <name> <text> [--image <path>]... [--file <path>]... [--image-first] [--send]
 //                                            → {"result": "sent" | "dry_run_ok" | "failed", "error": "...", "detail": "..."}
@@ -90,8 +90,15 @@ struct Kakao {
     let app: NSRunningApplication
     let root: AXUIElement
 
+    private static var apps: [NSRunningApplication] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }
+    }
+
+    /// Two KakaoTalks running (two accounts, started with `open -n`): taking one of them could send from the wrong account.
+    static var several: Bool { apps.count > 1 }
+
     static func running() -> Kakao? {
-        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return nil }
+        guard let app = apps.first else { return nil }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         // A busy KakaoTalk must not stall every call for the default 6 s; the whole run has to stay well
         // under server.mjs's timeout so restore() always runs.
@@ -237,6 +244,7 @@ final class Session {
 func openSession() -> Session {
     guard AXIsProcessTrusted() else { fail("kakao_not_ready", "accessibility_not_granted") }
     guard let kakao = Kakao.running() else { fail("kakao_not_ready", "not_running") }
+    if Kakao.several { fail("kakao_not_ready", "multiple_running") }
     guard let session = Session(kakao) else { fail("kakao_not_ready", "main_window_not_found") }
     return session
 }
@@ -246,6 +254,7 @@ func openSession() -> Session {
 func status() -> Never {
     guard let kakao = Kakao.running() else { emit(["status": "NotRunning"]) }
     guard AXIsProcessTrusted() else { emit(["status": "NoAccessibility"]) }
+    if Kakao.several { emit(["status": "MultipleKakao"]) }
     if let main = kakao.mainWindow {
         emit(["status": kakao.tabButton(main, "friends") != nil ? "Ready" : "LoggedOut"])
     }

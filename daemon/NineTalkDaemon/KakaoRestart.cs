@@ -17,11 +17,26 @@ static class KakaoRestart
 
     const int ReadyTimeoutSeconds = 90;
 
-    /// <summary>Returns the new KakaoTalk window once it is logged in, or null (not found, cannot quit, or no auto-login).</summary>
-    public static async Task<KakaoWindow?> RestartAsync(Action<string> log)
+    static string? PathOf(uint processId)
     {
-        var running = Process.GetProcessesByName("KakaoTalk");
-        string? path = null;
+        try { using var process = Process.GetProcessById((int)processId); return process.MainModule?.FileName; }
+        catch { return null; } // ended, another user's or an elevated process
+    }
+
+    /// <param name="current">The KakaoTalk in use. The same program is started again, also when it is a copy under
+    /// another file name: the usual KakaoTalk could be signed in to another account.</param>
+    /// <returns>The new KakaoTalk window once it is logged in, or null (not found, cannot quit, or no auto-login).</returns>
+    public static async Task<KakaoWindow?> RestartAsync(Action<string> log, KakaoWindow? current = null)
+    {
+        string? path = current is null ? null : PathOf(current.ProcessId);
+        var name = path is null ? "KakaoTalk" : Path.GetFileNameWithoutExtension(path);
+        // Another signed-in Windows user's KakaoTalk is not ours to quit (and trying would fail the restart).
+        var running = Process.GetProcessesByName(name).Where(KakaoWindow.InThisSession).ToArray();
+        if (current is not null && running.All(process => process.Id != current.ProcessId))
+        {
+            log("  지금 쓰는 카카오톡의 실행 파일을 알 수 없어 재시작하지 못함");
+            return null;
+        }
         foreach (var process in running)
         {
             try { path ??= process.MainModule?.FileName; }
@@ -62,6 +77,11 @@ static class KakaoRestart
             last = KakaoWindow.Detect(out var window);
             if (last == KakaoState.Ready && window is not null)
             {
+                if (PathOf(window.ProcessId) is string now && !now.Equals(path, StringComparison.OrdinalIgnoreCase))
+                {
+                    log("  재시작 후 다른 카카오톡이 로그인되어 있어 멈춤 (다른 계정일 수 있음)");
+                    return null;
+                }
                 await Task.Delay(2000); // let the friend list finish loading
                 log("카카오톡 재시작 완료");
                 return window;

@@ -2,8 +2,6 @@ using System.Diagnostics;
 
 namespace NineTalkDaemon;
 
-public enum KakaoState { NotRunning, LoggedOut, Locked, Ready }
-
 /// <summary>
 /// Handles to the PC KakaoTalk main window and the views inside it.
 /// KakaoTalk (EVA UI toolkit) names its child windows "ViewName_0x{hwnd}", e.g.
@@ -21,54 +19,105 @@ public sealed class KakaoWindow
     public IntPtr FriendSearchList { get; private init; }   // SearchListCtrl inside ContactListView
     public uint ProcessId { get; private init; }
 
+    /// <summary>Runs inside Sandboxie: class names and titles carry its marks (see <see cref="KakaoNames"/>).</summary>
+    public bool Sandboxed { get; private init; }
+    /// <summary>Sandboxie marks titles here (it can be set not to): seen on the main window's title.</summary>
+    bool MarkedTitles { get; init; }
+    string? TitleBox { get; init; }
+
+    /// <summary>
+    /// What the user should know about the account in use (GET /status "kakao_account"): "sandboxed" (only a
+    /// sandboxed KakaoTalk is running), "plain_of_several" (one in a sandbox is open too, and not used), or null.
+    /// </summary>
+    public string? Account { get; private set; }
+
     const string MainClass = "EVA_Window_Dblclk";
+
+    /// <summary>A KakaoTalk window's title without Sandboxie's marks.</summary>
+    public string Title(IntPtr hwnd)
+    {
+        var title = Native.WindowText(hwnd);
+        return MarkedTitles ? KakaoNames.BareTitle(title, TitleBox) : title;
+    }
+
+    KakaoState State =>
+        LockView != IntPtr.Zero && Native.HasVisibleStyle(LockView) ? KakaoState.Locked
+        : OnlineView != IntPtr.Zero && Native.HasVisibleStyle(OnlineView) ? KakaoState.Ready
+        : KakaoState.LoggedOut;
+
+    /// <summary>
+    /// Everything that is KakaoTalk on this desktop: its main windows, and its processes sorted by whether they
+    /// run in a sandbox. Only processes with a KakaoTalk window (the login screen is one), so a helper process
+    /// without any is not taken for a second KakaoTalk; NoWindow says there are only such ones. Main windows are found by what they hold, not by the program's file name, so a copy
+    /// under another name (one way to run two accounts) is found too.
+    /// </summary>
+    sealed record Found(List<KakaoWindow> Mains, HashSet<uint> Plain, HashSet<uint> Sandboxed, HashSet<uint> NoWindow);
+
+    static Found FindAll()
+    {
+        var windows = Native.AllTopLevelWindows();
+        // A process of another signed-in Windows user has no window here and cannot be used: not counted.
+        var processes = new HashSet<uint>();
+        foreach (var process in Process.GetProcessesByName("KakaoTalk"))
+            using (process)
+                if (InThisSession(process)) processes.Add((uint)process.Id);
+
+        var mains = windows.Where(w => Native.ClassName(w.Window) == MainClass)
+            .Select(w => FromMain(w.Window)).OfType<KakaoWindow>().ToList();
+        foreach (var main in mains) processes.Add(main.ProcessId);
+
+        var withWindow = new HashSet<uint>();
+        var sandboxed = new HashSet<uint>();
+        foreach (var (window, pid) in windows)
+        {
+            if (!processes.Contains(pid) || !Native.ClassName(window).StartsWith("EVA_")) continue;
+            withWindow.Add(pid);
+            if (InSandbox(window)) sandboxed.Add(pid);
+        }
+        return new Found(mains, withWindow.Where(pid => !sandboxed.Contains(pid)).ToHashSet(), sandboxed,
+            processes.Where(pid => !withWindow.Contains(pid)).ToHashSet());
+    }
+
+    static bool InSandbox(IntPtr window) =>
+        KakaoNames.BoxName(Native.RawClassName(window)) is not null || KakaoNames.HasSandboxMarks(Native.WindowText(window));
+
+    static readonly int OurSession = OwnSession();
+    static int OwnSession() { using var self = Process.GetCurrentProcess(); return self.SessionId; }
+
+    /// <summary>Whether a process belongs to the Windows user signed in here (not one switched away from).</summary>
+    public static bool InThisSession(Process process)
+    {
+        try { return process.SessionId == OurSession; }
+        catch { return true; } // it just ended, or may not be asked: judged by its windows
+    }
+
+    /// <summary>More than one KakaoTalk is open (a login screen counts), or one is sandboxed: quitting and starting
+    /// KakaoTalk again could close, or come back as, the other account.</summary>
+    public static bool RestartWouldMixAccounts()
+    {
+        var found = FindAll();
+        return found.Sandboxed.Count > 0 || found.Plain.Count > 1;
+    }
 
     /// <summary>
     /// Finds the main window and judges the login state. Read-only: sends no messages.
     /// Every KakaoTalk window is looked at (chat windows have the same class as the main window) and the best
     /// state wins: Ready over Locked over LoggedOut, so one odd window cannot make KakaoTalk look logged out.
+    /// With several KakaoTalks, <see cref="AccountPick"/> decides which one is used.
     /// When KakaoTalk is not found Ready, what was seen is written to kakao-detect.log (see Diagnose).
     /// </summary>
     public static KakaoState Detect(out KakaoWindow? window)
     {
-        window = null;
-        var processes = Process.GetProcessesByName("KakaoTalk");
-        try
-        {
-            if (processes.Length == 0)
-            {
-                Diagnose(KakaoState.NotRunning, processes);
-                return KakaoState.NotRunning;
-            }
-
-            var best = KakaoState.LoggedOut;
-            foreach (var process in processes)
-            {
-                foreach (var top in Native.TopLevelWindows((uint)process.Id))
-                {
-                    if (Native.ClassName(top) != MainClass) continue;
-                    var found = FromMain(top);
-                    if (found is null) continue;
-                    var state = found.LockView != IntPtr.Zero && Native.HasVisibleStyle(found.LockView) ? KakaoState.Locked
-                        : found.OnlineView != IntPtr.Zero && Native.HasVisibleStyle(found.OnlineView) ? KakaoState.Ready
-                        : KakaoState.LoggedOut;
-                    if (state == KakaoState.Ready)
-                    {
-                        window = found;
-                        lastDiagnosedState = null; // a later problem is new again and gets logged
-                        return KakaoState.Ready;
-                    }
-                    if (window is null || state == KakaoState.Locked) { window = found; best = state; }
-                }
-            }
-            // The process is up but no window has the logged-in view: login screen, still starting, or locked.
-            Diagnose(best, processes);
-            return best;
-        }
-        finally
-        {
-            foreach (var process in processes) process.Dispose();
-        }
+        var found = FindAll();
+        var (state, index) = AccountPick.Choose(
+            found.Mains.Select(m => new AccountPick.Account(m.ProcessId, m.Sandboxed, m.State)).ToList(),
+            found.Plain.Count > 0 || (found.NoWindow.Count > 0 && found.Sandboxed.Count == 0), found.Sandboxed.Count > 0);
+        window = index < 0 ? null : found.Mains[index];
+        if (window is not null)
+            window.Account = window.Sandboxed ? "sandboxed" : found.Sandboxed.Count > 0 ? "plain_of_several" : null;
+        if (state == KakaoState.Ready) lastDiagnosedState = null; // a later problem is new again and gets logged
+        else Diagnose(state, found);
+        return state;
     }
 
     public static readonly string DiagnosePath = Path.Combine(
@@ -82,34 +131,38 @@ public sealed class KakaoWindow
     /// top-level window its class, visibility, title length (titles of chat windows are friends' names, so only
     /// their length) and which KakaoTalk views it holds.
     /// </summary>
-    static void Diagnose(KakaoState state, Process[] processes)
+    static void Diagnose(KakaoState state, Found found)
     {
         // TickCount64: a clock set back must not stop the log.
         if (state == lastDiagnosedState && Environment.TickCount64 - lastDiagnoseTicks < 60_000) return;
         if (state != lastDiagnosedState)
-            ErrorLog.Add("카카오톡", $"카카오톡 상태 {state} (로그인된 메인 창을 찾지 못함, 자세한 것은 kakao-detect.log)");
+            ErrorLog.Add("카카오톡", state == KakaoState.MultipleKakao
+                ? "카카오톡 계정이 여러 개 켜져 있어 어느 계정인지 정할 수 없음 (자세한 것은 kakao-detect.log)"
+                : $"카카오톡 상태 {state} (로그인된 메인 창을 찾지 못함, 자세한 것은 kakao-detect.log)");
         lastDiagnoseTicks = Environment.TickCount64;
         lastDiagnosedState = state;
         try
         {
-            var lines = new List<string> { $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} 판정: {state}, KakaoTalk 프로세스 {processes.Length}개" };
-            foreach (var process in processes)
+            var pids = found.Plain.Concat(found.Sandboxed).Concat(found.NoWindow).ToList();
+            var lines = new List<string> { $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} 판정: {state}, 카카오톡 {found.Plain.Count}개, 샌드박스 안 카카오톡 {found.Sandboxed.Count}개" };
+            foreach (var pid in pids)
             {
                 string path;
-                try { path = process.MainModule?.FileName ?? "?"; } catch (Exception ex) { path = $"(경로를 읽을 수 없음: {ex.Message})"; }
-                lines.Add($"프로세스 {process.Id}: {path}");
-                foreach (var top in Native.TopLevelWindows((uint)process.Id))
+                try { using var process = Process.GetProcessById((int)pid); path = process.MainModule?.FileName ?? "?"; }
+                catch (Exception ex) { path = $"(경로를 읽을 수 없음: {ex.Message})"; }
+                lines.Add($"프로세스 {pid}{(found.Sandboxed.Contains(pid) ? " (샌드박스)" : "")}: {path}");
+                foreach (var top in Native.TopLevelWindows(pid))
                 {
                     var views = Native.ChildWindows(top).Select(Native.WindowText)
                         .Select(name => name.Split('_')[0])
                         .Where(name => name is "OnlineMainView" or "LockModeView" or "ContactListView" or "ChatRoomListView")
                         .Distinct();
-                    lines.Add($"  창 0x{top:X} {Native.ClassName(top)} 보임={Native.IsWindowVisible(top)} 최소화={Native.IsIconic(top)} "
+                    lines.Add($"  창 0x{top:X} {Native.RawClassName(top)} 보임={Native.IsWindowVisible(top)} 최소화={Native.IsIconic(top)} "
                         + $"제목 {Native.WindowText(top).Length}자 뷰=[{string.Join(", ", views)}]");
                 }
             }
             Directory.CreateDirectory(Path.GetDirectoryName(DiagnosePath)!);
-            var kept = File.Exists(DiagnosePath) ? File.ReadAllLines(DiagnosePath).TakeLast(300 - lines.Count) : Enumerable.Empty<string>();
+            var kept = File.Exists(DiagnosePath) ? File.ReadAllLines(DiagnosePath).TakeLast(Math.Max(0, 300 - lines.Count)) : Enumerable.Empty<string>();
             File.WriteAllLines(DiagnosePath, kept.Concat(lines).ToList());
         }
         catch { /* diagnostics only */ }
@@ -138,6 +191,7 @@ public sealed class KakaoWindow
         Native.GetWindowThreadProcessId(main, out var pid);
         return new KakaoWindow
         {
+            Sandboxed = InSandbox(main), MarkedTitles = KakaoNames.HasSandboxMarks(Native.WindowText(main)), TitleBox = KakaoNames.TitleBox(Native.WindowText(main)),
             Main = main, OnlineView = online, LockView = locked,
             ContactView = contactView, ContactList = contactList, ChatRoomView = chatView,
             FriendSearchEdit = searchEdit, FriendSearchList = searchList, ProcessId = pid,

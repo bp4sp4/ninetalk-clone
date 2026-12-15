@@ -302,6 +302,12 @@ static class FriendListReader
     /// <summary>How many friend rows a list capture shows (used for the friend search results).</summary>
     public static int CountRows(Bitmap image, double s) => FindAvatars(Pixels(image), image.Width, image.Height, s).Count;
 
+    /// <summary>A point on the name of the only friend row in a list capture; null when there is not exactly one.</summary>
+    public static Point? SingleRowName(Bitmap image, double s) =>
+        FindAvatars(Pixels(image), image.Width, image.Height, s) is [var row]
+            ? new Point((int)((AvatarRight + 24) * s), (row.Top + row.Bottom) / 2)
+            : null;
+
     static async Task<Page> AnalyzeAsync(Bitmap image, double s)
     {
         int w = image.Width, h = image.Height;

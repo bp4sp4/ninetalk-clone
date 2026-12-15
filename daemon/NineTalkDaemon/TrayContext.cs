@@ -75,7 +75,7 @@ sealed class TrayContext : ApplicationContext
 
     void RefreshStatus()
     {
-        var (status, count, _) = sync.Status();
+        var (status, count, _, _) = sync.Status();
         if (sender.IsRunning) (status, count) = ("SendMessage", sender.Processed);
         var label = status switch
         {
@@ -85,6 +85,7 @@ sealed class TrayContext : ApplicationContext
             "NotRunning" => "카카오톡 꺼짐",
             "LoggedOut" => "카카오톡 로그아웃",
             "Locked" => "카카오톡 잠금",
+            "MultipleKakao" => "카카오톡이 여러 개 켜짐",
             _ => status,
         };
         statusItem.Text = server is null ? "서버 시작 실패" : $"{label} · localhost:{HttpServer.Port}";
