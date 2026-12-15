@@ -7,7 +7,7 @@
 // Env: NINETALK_ALLOWED_ORIGINS (comma list), KAKAO_MAC_BIN (path to the kakao-mac binary),
 // NINETALK_MAC_STATE_DIR (where the last send job is kept), NINETALK_MAC_PORT (tests).
 import { execFile } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 // NINETALK_MAC_PORT is only for testing next to another daemon; the dashboard always calls 47301.
 const PORT = Number(process.env.NINETALK_MAC_PORT) || 47301;
-const VERSION = "0.1.11-mac";
+const VERSION = "0.1.12-mac";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BIN = process.env.KAKAO_MAC_BIN || path.join(HERE, "build", "kakao-mac");
 const DRY_RUN = process.env.NINETALK_MAC_DRY_RUN === "1";
@@ -51,8 +51,36 @@ const LEGACY_INTERVAL_MS = [800, 2000, 1200, 800, 400, 200];
 const intervalFor = (interval_ms, speed_rate) =>
   Math.min(2000, Math.max(200, Number(interval_ms) || LEGACY_INTERVAL_MS[Math.min(5, Math.max(1, Number(speed_rate) || 3))]));
 
+// Every log line is also kept in daemon.log next to the last send job, so a failed send can be looked into
+// after the app was closed (the app's own output is gone by then). The lines never hold a name, a message or
+// a file name: kakao-mac's `detail` is a fixed code, and nothing below logs recipients.
+// Over 1MB the file moves to daemon.log.1 (the one before is dropped), so at most about 2MB is kept.
+const LOG_FILE = path.join(STATE_DIR, "daemon.log");
+const MAX_LOG_BYTES = 1024 * 1024;
+
 function log(...args) {
   console.log(new Date().toLocaleTimeString("ko-KR"), ...args);
+  try {
+    mkdirSync(STATE_DIR, { recursive: true });
+    let size = 0;
+    try {
+      size = statSync(LOG_FILE).size;
+    } catch {
+      // no log yet
+    }
+    if (size > MAX_LOG_BYTES) {
+      try {
+        renameSync(LOG_FILE, `${LOG_FILE}.1`);
+      } catch {
+        // could not move it aside (e.g. something else is in the way): start over rather than grow without limit
+        rmSync(LOG_FILE, { force: true });
+      }
+    }
+    const stamp = new Date().toLocaleString("sv-SE"); // 2026-11-25 15:37:29
+    appendFileSync(LOG_FILE, `${stamp} ${args.map(String).join(" ")}\n`, { mode: 0o600 });
+  } catch {
+    // the log must never break sending
+  }
 }
 
 /** Error from kakao-mac itself; `detail` never contains the recipient's name or message. */
@@ -110,6 +138,7 @@ let shuttingDown = false; // after /shutdown: no new jobs
 let kakaoStatus = { value: "NotRunning", at: 0 };
 
 let statusCheck = null; // the one status check in flight; concurrent /status requests share it
+let lastStatusFailure = null; // why the last status check failed (null after a good one), so repeats are not logged
 
 async function currentStatus() {
   if (busy) return busy;
@@ -120,9 +149,13 @@ async function currentStatus() {
       .then((out) => {
         // An answer without a status is a broken kakao-mac, not a KakaoTalk state.
         kakaoStatus = { value: typeof out.status === "string" ? out.status : "DaemonBroken", at: Date.now() };
+        lastStatusFailure = null;
       })
       .catch((error) => {
-        log("status check failed:", error.message);
+        // The dashboard asks every few seconds: log a failing check only when its cause changes, so a broken
+        // kakao-mac does not fill daemon.log and push out earlier send failures.
+        if (error.message !== lastStatusFailure) log("status check failed:", error.message);
+        lastStatusFailure = error.message;
         // A missing or broken kakao-mac is not "KakaoTalk is off"; say what it is.
         const broken = ["binary_not_found", "unexpected_output"].includes(error.detail) || String(error.detail ?? "").startsWith("exit_");
         kakaoStatus = { value: broken ? "DaemonBroken" : "NotRunning", at: Date.now() };
@@ -360,10 +393,15 @@ async function runSend({ job_id, recipients, speed_rate, interval_ms, send_mode,
       const ok = out.result === "sent";
       // dry_run: nothing went out, so it must not be recorded as sent. input_not_empty: someone's unsent draft.
       const error = out.result === "dry_run_ok" ? "dry_run" : out.detail === "input_not_empty" ? "input_not_empty" : out.error;
-      job.results.push(ok ? { id: recipient.id, status: "sent" } : { id: recipient.id, status: "failed", error });
+      // detail (e.g. focus_failed:front, chat_not_opened) is kept with the failure, in last-send.json too, so the
+      // cause can be found later; it is a fixed code from kakao-mac, never a name or message.
+      const detail = typeof out.detail === "string" && out.detail ? out.detail.slice(0, 80) : null;
+      job.results.push(ok
+        ? { id: recipient.id, status: "sent" }
+        : { id: recipient.id, status: "failed", error, ...(detail && { detail }) });
       inFlight = null;
       saveJob();
-      log(`${i + 1}/${recipients.length}: ${ok ? out.result + (out.confirmed === false ? " (마지막 메시지 확인 못 함)" : "") : `failed ${error} ${out.detail ?? ""}`}`);
+      log(`${i + 1}/${recipients.length}: ${ok ? out.result + (out.confirmed === false ? " (마지막 메시지 확인 못 함)" : "") : `failed ${error} ${detail ?? ""}`}`);
       if (!ok && out.error === "kakao_not_ready") {
         finalState = "failed";
         break;
@@ -550,7 +588,7 @@ const server = createServer(async (req, res) => {
 });
 
 server.on("error", (error) => {
-  console.error(`localhost:${PORT} 를 열지 못했습니다 (${error.code}). 다른 PC 프로그램이나 mock-daemon 이 켜져 있는지 확인하세요.`);
+  log(`localhost:${PORT} 를 열지 못했습니다 (${error.code}). 다른 PC 프로그램이나 mock-daemon 이 켜져 있는지 확인하세요.`);
   process.exit(1);
 });
 /**
@@ -588,7 +626,7 @@ if (parentPid > 0) {
 function exitNow(reason) {
   log(`바로 종료: ${reason}`);
   if (inFlight && job.state === "running") {
-    job.results.push({ id: inFlight.id, status: "failed", error: "unknown_result" });
+    job.results.push({ id: inFlight.id, status: "failed", error: "unknown_result", detail: "daemon_exit" });
     inFlight = null;
   }
   if (job.state === "running") job.state = "stopped";

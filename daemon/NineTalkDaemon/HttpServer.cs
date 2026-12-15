@@ -12,7 +12,7 @@ namespace NineTalkDaemon;
 sealed class HttpServer : IDisposable
 {
     public const int Port = 47301;
-    public const string Version = "0.1.11";
+    public const string Version = "0.1.12";
 
     static readonly JsonSerializerOptions Json = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -88,9 +88,9 @@ sealed class HttpServer : IDisposable
                         await Send(res, origin, 200, new { status = "SendMessage", version = Version, images = true, files = true, current_sent_order = sender.Processed, last_error = (string?)null });
                         break;
                     }
-                    var (status, count, error) = sync.Status();
+                    var (status, count, error, account) = sync.Status();
                     // images / files: this PC program can send images and other files (POST /send "images", "files").
-                    await Send(res, origin, 200, new { status, version = Version, images = true, files = true, current_sync_cnt = count, last_error = error });
+                    await Send(res, origin, 200, new { status, version = Version, images = true, files = true, kakao_account = account, current_sync_cnt = count, last_error = error });
                     break;
 
                 case ("POST", "/send"):

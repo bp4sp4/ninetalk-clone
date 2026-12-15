@@ -49,6 +49,14 @@ function attachmentLabel(job: JobSummary) {
   return [photos > 0 && `사진 ${photos}장`, job.documentCount > 0 && `파일 ${job.documentCount}개`].filter(Boolean).join("·");
 }
 
+/** Which KakaoTalk a send goes out from, when that is not obvious; "" otherwise. */
+function accountNote(status: DaemonStatus | null) {
+  if (status?.kakao_account === "sandboxed") return "\n\n주의: 샌드박스 안에 켜진 카카오톡 계정으로 나갑니다.";
+  if (status?.kakao_account === "plain_of_several")
+    return "\n\n주의: 카카오톡이 여러 개 켜져 있습니다. 샌드박스 밖의 기본 카카오톡 계정으로 나갑니다.";
+  return "";
+}
+
 /** Why this PC program cannot send the job's attachments, or null. */
 function unsupportedReason(job: JobSummary, support: Support) {
   if (job.documentCount > 0 && !support.files) return "이 PC 프로그램은 파일을 보낼 수 없습니다. PC 프로그램(한평생톡)을 최신 버전으로 업데이트해 주세요.";
@@ -137,20 +145,35 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sendingJob?.id, starting]);
 
+  // Set from the first click until the send has started: a second click while the PC program is being asked
+  // would open a second confirm dialog for the same people.
+  const asking = useRef(false);
   const start = async (job: JobSummary) => {
+    if (asking.current) return;
+    asking.current = true;
+    setStarting(true);
+    try {
+      await confirmAndSend(job);
+    } finally {
+      asking.current = false;
+      setStarting(false);
+    }
+  };
+
+  const confirmAndSend = async (job: JobSummary) => {
     const remaining = job.total - job.sent - job.failed;
+    // Asked before the confirm dialog: it says which account the messages go out from, and a request the PC
+    // program would refuse should not ask "send?" first.
+    const daemon = await getDaemonStatus().catch(() => null);
+    // null: the PC program did not answer — that says nothing about attachments, so the button stays usable.
+    if (daemon === null || job.fileCount > 0) setSupport(daemon && supportOf(daemon));
+    if (daemon === null) {
+      setNotice({ tone: "error", text: "PC 프로그램이 켜져 있지 않습니다. PC 프로그램을 실행한 뒤 다시 눌러 주세요." });
+      return;
+    }
+    if (notReady(daemon.status)) return;
     if (job.fileCount > 0) {
-      // Ask before the confirm dialog: a request the PC program would refuse should not ask "send?" first.
-      const current = await getDaemonStatus()
-        .then(supportOf)
-        .catch(() => null);
-      // null: the PC program did not answer — that says nothing about attachments, so the button stays usable.
-      setSupport(current);
-      if (current === null) {
-        setNotice({ tone: "error", text: "PC 프로그램이 켜져 있지 않습니다. PC 프로그램을 실행한 뒤 다시 눌러 주세요." });
-        return;
-      }
-      const refusal = unsupportedReason(job, current);
+      const refusal = unsupportedReason(job, supportOf(daemon));
       if (refusal) {
         setNotice({ tone: "error", text: refusal });
         return;
@@ -159,49 +182,52 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
     if (
       !confirm(
         `${remaining}명에게 PC 카카오톡으로 실제 메시지를 보냅니다${job.fileCount > 0 ? ` (${attachmentLabel(job)} 포함)` : ""}.\n` +
-          "보내는 동안 이 화면을 열어 두고, PC 카카오톡은 건드리지 마세요.",
+          "보내는 동안 이 화면을 열어 두고, PC 카카오톡은 건드리지 마세요." +
+          accountNote(daemon),
       )
     )
       return;
     setNotice(null);
-    setStarting(true);
-    try {
-      let status: string;
-      try {
-        status = (await getDaemonStatus()).status;
-      } catch {
-        setNotice({ tone: "error", text: "PC 프로그램이 켜져 있지 않습니다. PC 프로그램을 실행한 뒤 다시 눌러 주세요." });
-        return;
-      }
-      if (status !== "Ready") {
-        setNotice({
-          tone: "error",
-          text: KAKAO_BLOCKING_STATES.has(status)
-            ? `카카오톡이 준비되지 않았습니다: ${DAEMON_STATE_LABELS[status] ?? status}`
-            : `PC 프로그램이 다른 작업 중입니다: ${DAEMON_STATE_LABELS[status] ?? status}`,
-        });
-        return;
-      }
-
-      const loaded = await getSendPayload(job.id);
-      if (!loaded.ok) {
-        setNotice({ tone: "error", text: loaded.error });
-        return;
-      }
-      try {
-        await startSend(loaded.payload);
-      } catch (error) {
-        // getSendPayload marked the job as sending; put it back in the queue.
-        await recordSendResults(job.id, [], true);
-        // Only the PC program's own answers are worded for the user; network errors ("Failed to fetch") are not.
-        const reason = error instanceof DaemonError ? error.message : "PC 프로그램이 켜져 있는지 확인해 주세요.";
-        setNotice({ tone: "error", text: `PC 프로그램이 발송을 시작하지 못했습니다. ${reason}` });
-        return;
-      }
-      follow(job.id, loaded.payload.recipients.length);
-    } finally {
-      setStarting(false);
+    // Asked again: the dialog may have been open for a while.
+    const now = await getDaemonStatus().catch(() => null);
+    if (now === null) {
+      setNotice({ tone: "error", text: "PC 프로그램이 켜져 있지 않습니다. PC 프로그램을 실행한 뒤 다시 눌러 주세요." });
+      return;
     }
+    if (notReady(now.status)) return;
+    if ((now.kakao_account ?? null) !== (daemon.kakao_account ?? null)) {
+      setNotice({ tone: "error", text: "그사이 켜져 있는 카카오톡이 바뀌어 보내지 않았습니다. 다시 눌러 어느 계정으로 나가는지 확인해 주세요." });
+      return;
+    }
+
+    const loaded = await getSendPayload(job.id);
+    if (!loaded.ok) {
+      setNotice({ tone: "error", text: loaded.error });
+      return;
+    }
+    try {
+      await startSend(loaded.payload);
+    } catch (error) {
+      // getSendPayload marked the job as sending; put it back in the queue.
+      await recordSendResults(job.id, [], true);
+      // Only the PC program's own answers are worded for the user; network errors ("Failed to fetch") are not.
+      const reason = error instanceof DaemonError ? error.message : "PC 프로그램이 켜져 있는지 확인해 주세요.";
+      setNotice({ tone: "error", text: `PC 프로그램이 발송을 시작하지 못했습니다. ${reason}` });
+      return;
+    }
+    follow(job.id, loaded.payload.recipients.length);
+  };
+
+  /** Says why when the PC program cannot start a send now. */
+  const notReady = (status: string) => {
+    if (status === "Ready") return false;
+    setNotice({
+      tone: "error",
+      text: KAKAO_BLOCKING_STATES.has(status)
+        ? `카카오톡이 준비되지 않았습니다: ${DAEMON_STATE_LABELS[status] ?? status}`
+        : `PC 프로그램이 다른 작업 중입니다: ${DAEMON_STATE_LABELS[status] ?? status}`,
+    });
+    return true;
   };
 
   // Arriving from the composer (/jobs?send=<id>): offer to send the request just made. start() still asks.

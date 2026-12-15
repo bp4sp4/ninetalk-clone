@@ -5,6 +5,7 @@ export const DAEMON_URL = process.env.NEXT_PUBLIC_DAEMON_URL ?? "http://localhos
 /**
  * NoAccessibility: Mac only, the PC program has not been allowed to use Accessibility (System Settings).
  * DaemonBroken: Mac only, the PC program's KakaoTalk helper is missing.
+ * MultipleKakao: two or more KakaoTalk accounts are open (one may be locked); sending could go out from the wrong account, so nothing runs.
  */
 export type DaemonState =
   | "Ready"
@@ -15,6 +16,7 @@ export type DaemonState =
   | "Locked"
   | "NoAccessibility"
   | "DaemonBroken"
+  | "MultipleKakao"
   | "ShuttingDown";
 
 export type DaemonStatus = {
@@ -27,6 +29,11 @@ export type DaemonStatus = {
   images?: boolean;
   /** True when this PC program can send other files ("files" in POST /send; the Windows one from 0.1.6). */
   files?: boolean;
+  /**
+   * Windows, when more than one KakaoTalk may be involved: "sandboxed" = the only one running is in a sandbox and is
+   * used; "plain_of_several" = the normal one is used and another, in a sandbox, is not. null otherwise.
+   */
+  kakao_account?: "sandboxed" | "plain_of_several" | string | null;
   /** Why the last sync failed; the daemon returns to Ready either way. */
   last_error?: string | null;
 };
@@ -44,7 +51,7 @@ export type KakaoFriendList = {
 };
 
 /** States where KakaoTalk (or the PC program's permissions) must be fixed before reading or sending. */
-export const KAKAO_BLOCKING_STATES = new Set(["NotRunning", "LoggedOut", "Locked", "NoAccessibility", "DaemonBroken"]);
+export const KAKAO_BLOCKING_STATES = new Set(["NotRunning", "LoggedOut", "Locked", "NoAccessibility", "DaemonBroken", "MultipleKakao"]);
 
 export const DAEMON_STATE_LABELS: Record<string, string> = {
   Ready: "대기 중",
@@ -55,6 +62,7 @@ export const DAEMON_STATE_LABELS: Record<string, string> = {
   Locked: "카카오톡 잠금",
   NoAccessibility: "손쉬운 사용 권한 필요",
   DaemonBroken: "PC 프로그램 설치 문제 (다시 설치 필요)",
+  MultipleKakao: "카카오톡이 여러 개 켜져 있음 (보낼 계정 하나만 남기고 꺼 주세요)",
   ShuttingDown: "PC 프로그램 종료 중",
 };
 
@@ -113,7 +121,8 @@ export type SendRunState = "running" | "done" | "stopped" | "failed";
 export type SendResult = {
   job_id: number | null;
   state: SendRunState;
-  results: { id: number; status: "sent" | "failed"; error?: string }[];
+  // detail: the Mac PC program's fixed cause code for a failure (e.g. focus_failed:front); not shown or stored.
+  results: { id: number; status: "sent" | "failed"; error?: string; detail?: string }[];
 };
 
 export const SEND_ERROR_LABELS: Record<string, string> = {

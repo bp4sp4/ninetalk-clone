@@ -47,7 +47,13 @@ static class Program
             using var file = new StreamWriter(log, append: false) { AutoFlush = true };
             void Print(string s) { Console.WriteLine(s); file.WriteLine($"{DateTime.Now:HH:mm:ss} {s}"); }
             var started = DateTime.Now;
-            var window = KakaoRestart.RestartAsync(Print).GetAwaiter().GetResult();
+            KakaoWindow.Detect(out var current);
+            if (KakaoWindow.RestartWouldMixAccounts())
+            {
+                Print("결과: 카카오톡이 여러 개 켜져 있거나 샌드박스 안에 있어 재시작하지 않음");
+                return;
+            }
+            var window = KakaoRestart.RestartAsync(Print, current).GetAwaiter().GetResult();
             Print(window is null
                 ? "결과: 실패"
                 : $"결과: 로그인 상태로 다시 켜짐 ({(DateTime.Now - started).TotalSeconds:F0}초, 창 표시={window.MainShown})");

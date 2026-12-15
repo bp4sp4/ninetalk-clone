@@ -31,10 +31,13 @@
 | `Locked` | PC 카카오톡 잠금 모드 |
 | `NoAccessibility` | (맥) PC 프로그램에 손쉬운 사용 권한이 없음 |
 | `DaemonBroken` | (맥) PC 프로그램의 카카오톡 조작 도구(`kakao-mac`)가 없거나 실행할 수 없음 |
+| `MultipleKakao` | 카카오톡 계정이 여러 개 켜져 있어(하나가 잠겨 있어도 셈) 어느 계정인지 정할 수 없음. 다른 계정으로 보낼 수 있어 친구 읽기·발송을 시작하지 않음. 맥은 카카오톡이 2개 이상 실행 중이면 로그인 여부와 상관없이 이 상태 |
 | `ShuttingDown` | PC 프로그램이 종료하는 중. 새 작업은 409 `{ "status": "ShuttingDown" }` |
 
 - `images` (선택, `bool`): 이 PC 프로그램이 이미지 발송을 지원하면 `true`(맥, Windows 둘 다. Windows 는 PNG·JPG·GIF·BMP 를 사진으로, WebP·HEIC 는 파일로 보냄). 웹은 이 값이 `true` 일 때만 이미지가 있는 요청의 발송 버튼을 엽니다. 지원하지 않는 PC 프로그램은 이미지가 있는 `/send` 를 `400 images_not_supported` 로 거절합니다.
 - `files` (선택, `bool`): 이미지가 아닌 파일(PDF·한글·엑셀·zip 등) 발송을 지원하면 `true`(Windows 0.1.6 부터, 맥 0.1.10 부터). 웹은 파일이 있는 요청은 이 값이 `true` 일 때만 보냅니다. 지원하지 않는 PC 프로그램은 `400 files_not_supported`.
+
+- `kakao_account` (선택, `string | null`, Windows): 어느 카카오톡으로 나가는지 알려야 할 때만 값이 있습니다. `sandboxed` = 샌드박스(Sandboxie) 안의 카카오톡만 켜져 있어 그 계정을 씀, `plain_of_several` = 샌드박스 안에도 켜져 있지만 밖의 기본 카카오톡을 씀. 웹은 발송 확인 창에 이 내용을 적습니다. 기본 카카오톡이 켜져 있으면 잠겨 있거나 로그아웃 상태여도 샌드박스 쪽으로 넘어가지 않습니다.
 
 ## POST /friends/synchronize
 
@@ -140,6 +143,7 @@ PC 카카오톡 친구 탭에서 친구 이름을 읽기 시작합니다. 바로
 - `state`: `running` | `done` | `stopped` | `failed`(작업 전체가 중단된 오류, 예: 카카오톡 꺼짐) 
 - `results`: 지금까지 처리한 수신자만, 처리한 순서대로. 아직 안 한 사람은 없습니다.
 - `error` 코드: `not_found`, `duplicate_name`, `room_mismatch`, `send_failed`, `kakao_not_ready`, `input_not_empty`(채팅방 입력창에 쓰던 글이 있어 손대지 않음), `partial_sent`(문구·이미지 중 일부만 나감 — 다시 보내면 중복되니 채팅방에서 확인), `unknown_result`(보냈는지 알 수 없음 — 조작 도중 끊김, 닫히지 않은 카카오톡 창 등. 채팅방에서 확인), `dry_run`(시험 실행이라 안 보냄, 맥 `NINETALK_MAC_DRY_RUN=1`)
+- `detail`(맥만, 선택): 실패한 이유를 더 자세히 적은 고정 코드(예: `focus_failed:front`, `chat_not_opened`, `exit_3`, `daemon_exit`). 이름·문구·파일 이름은 들어가지 않습니다. 대시보드는 쓰지 않고, 나중에 원인을 찾을 때만 봅니다.
 - 마지막 작업 결과는 다음 `POST /send` 전까지 남아 있어야 합니다(웹 탭을 새로 고쳐도 결과를 받을 수 있게).
 
 ### POST /send/stop
