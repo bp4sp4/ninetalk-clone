@@ -587,4 +587,17 @@ function showLock(lockView) {
   return showWindow(lockView);
 }
 
-module.exports = { init, startup, startChecks, stopChecks, checkSoon, showStopping, showLock, closeWindow, focusWindow };
+/**
+ * What the web server needs to ask the office for the students of the token's owner. Same office as the license check.
+ * {} without a token (development with NINETALK_SKIP_LICENSE=1), so values set by hand stay.
+ */
+function officeEnv() {
+  if (!state.token || !deviceId) return {};
+  return {
+    NINETALK_OFFICE_STUDENTS_URL: new URL("students", licenseUrl).href,
+    NINETALK_OFFICE_TOKEN: state.token,
+    NINETALK_OFFICE_DEVICE: deviceId,
+  };
+}
+
+module.exports = { officeEnv, init, startup, startChecks, stopChecks, checkSoon, showStopping, showLock, closeWindow, focusWindow };

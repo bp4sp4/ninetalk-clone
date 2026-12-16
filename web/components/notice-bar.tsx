@@ -7,8 +7,8 @@ export function NoticeBar({ notice, onClose }: { notice: Notice; onClose: () => 
   return (
     <div
       role={notice.tone === "error" ? "alert" : "status"}
-      className={`mb-4 flex items-start justify-between gap-3 rounded-lg px-3 py-2 text-sm ${
-        notice.tone === "error" ? "bg-danger/10 text-danger" : "bg-emerald-50 text-emerald-800"
+      className={`mb-4 flex items-start justify-between gap-3 rounded-2xl px-4 py-3 text-[15px] ${
+        notice.tone === "error" ? "bg-danger-soft text-danger" : "bg-ok-soft text-ok"
       }`}
     >
       <span>{notice.text}</span>

@@ -13,7 +13,7 @@ async function LoginError({ searchParams }: { searchParams: PageProps<"/">["sear
   const { error } = await searchParams;
   const message = typeof error === "string" ? ERRORS[error] : undefined;
   if (!message) return null;
-  return <p className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{message}</p>;
+  return <p className="rounded-xl bg-danger-soft px-3 py-2 text-sm text-danger">{message}</p>;
 }
 
 export default function LoginPage({ searchParams }: PageProps<"/">) {

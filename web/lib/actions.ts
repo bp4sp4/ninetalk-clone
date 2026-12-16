@@ -1,21 +1,12 @@
 "use server";
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { refresh } from "next/cache";
-import { MAX_ATTACHMENTS, MAX_TOTAL_BYTES, attachmentProblem, isImageType } from "./attachments";
+import { isImageType } from "./attachments";
 import { requireUser } from "./auth";
-import { DATA_DIR, db, transaction } from "./db";
+import { db, transaction } from "./db";
+import { addJobFiles, closeLostJob, filesOf, insertJob, keepLastResults, loadSendPayload, saveSendResults, storeFiles, type SendPayload } from "./jobs";
 import { NAME_TOKEN, renderMessage } from "./message";
-import {
-  LEGACY_INTERVAL_MS,
-  SPEED_PRESETS,
-  customSettingError,
-  isSpeedPreset,
-  speedRateFor,
-  type SendMode,
-  type SpeedSetting,
-} from "./send-speed";
+import { SPEED_PRESETS, customSettingError, isSpeedPreset, type SpeedSetting } from "./send-speed";
 import type { SenderType } from "./data";
 
 /** `id`: the row an action created, when the caller needs it (e.g. the new send job). */
@@ -206,8 +197,6 @@ export async function removeFromGroup(groupId: number, friendIds: number[]): Pro
 
 // ---------- send jobs ----------
 
-const safeFileName = (name: string) => name.replace(/[^\w.\-가-힣]+/g, "_").slice(-80) || "image";
-
 export async function createSendJob(formData: FormData): Promise<ActionResult> {
   const user = await requireUser();
 
@@ -231,18 +220,11 @@ export async function createSendJob(formData: FormData): Promise<ActionResult> {
   const imageFirst = formData.get("imageFirst") === "on";
   const groupIds = ownedIds("groups", user.id, formData.getAll("groupIds").map(Number));
   const friendIds = ownedIds("friends", user.id, formData.getAll("friendIds").map(Number));
-  const files = formData.getAll("files").filter((file): file is File => file instanceof File && file.size > 0);
+  const { files, problem } = filesOf(formData);
 
   if (!honorific && files.length === 0) return { ok: false, error: "메시지 내용이나 첨부 파일을 넣어 주세요." };
   if (honorific.length > 2000 || talkdown.length > 2000) return { ok: false, error: "메시지는 2000자까지 입력할 수 있습니다." };
-  if (files.length > MAX_ATTACHMENTS) return { ok: false, error: `사진·파일은 ${MAX_ATTACHMENTS}개까지 첨부할 수 있습니다.` };
-  for (const file of files) {
-    const problem = attachmentProblem(file);
-    if (problem) return { ok: false, error: problem };
-  }
-  if (files.reduce((sum, file) => sum + file.size, 0) > MAX_TOTAL_BYTES) {
-    return { ok: false, error: "첨부한 사진·파일은 합쳐서 25MB까지입니다." };
-  }
+  if (problem) return { ok: false, error: problem };
 
   // Recipients: members of the chosen groups plus individually chosen friends, each friend once.
   const ids = new Set(friendIds);
@@ -263,45 +245,26 @@ export async function createSendJob(formData: FormData): Promise<ActionResult> {
 
   const firstLine = (honorific.split(/\r?\n/)[0] || (files.some((file) => !isImageType(file.type)) ? "파일 메시지" : "이미지 메시지")).replaceAll(NAME_TOKEN, "○○").slice(0, 40);
 
+  // Files first: a job must never exist without the files it was made with.
+  const stored = await storeFiles(`hand-${Date.now()}`, files);
   const jobId = transaction(() => {
-    const { id } = db
-      .prepare(
-        `INSERT INTO send_jobs (user_id, title, honorific_text, talkdown_text, speed_rate, split_send_count, interval_ms, send_mode, image_first)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-      )
-      .get(
-        user.id,
-        firstLine,
-        honorific,
-        talkdown,
-        speedRateFor(speed.intervalMs),
-        speed.splitCount,
-        speed.intervalMs,
-        speed.mode,
-        imageFirst ? 1 : 0,
-      ) as { id: number };
-
-    const insert = db.prepare(
-      "INSERT INTO send_job_recipients (job_id, friend_id, name, sender_type, text) VALUES (?, ?, ?, ?, ?)",
-    );
-    for (const recipient of recipients) {
-      insert.run(id, recipient.id, recipient.name, recipient.sender_type, renderMessage(recipient.name, recipient.sender_type, honorific, talkdown));
-    }
+    const { id } = insertJob({
+      userId: user.id,
+      title: firstLine,
+      honorific,
+      talkdown,
+      speed,
+      imageFirst,
+      recipients: recipients.map((recipient) => ({
+        friendId: recipient.id,
+        name: recipient.name,
+        senderType: recipient.sender_type,
+        text: renderMessage(recipient.name, recipient.sender_type, honorific, talkdown),
+      })),
+    });
+    addJobFiles(id, stored);
     return id;
   });
-
-  if (files.length > 0) {
-    const dir = path.join(DATA_DIR, "uploads", `job-${jobId}`);
-    await mkdir(dir, { recursive: true });
-    const insertFile = db.prepare("INSERT INTO send_job_files (job_id, file_name, mime, size, path) VALUES (?, ?, ?, ?, ?)");
-    for (const [index, file] of files.entries()) {
-      const fileName = `${index + 1}-${safeFileName(file.name)}`; // on disk only; the original name is kept below
-      const filePath = path.join(dir, fileName);
-      await writeFile(filePath, Buffer.from(await file.arrayBuffer()));
-      // A file without a type (some browsers for .hwp) is stored as a plain file.
-      insertFile.run(jobId, file.name, file.type || "application/octet-stream", file.size, path.relative(DATA_DIR, filePath));
-    }
-  }
 
   refresh();
   return { ok: true, id: jobId, message: `${recipients.length}명에게 보낼 발송 요청을 만들었습니다.` };
@@ -309,92 +272,13 @@ export async function createSendJob(formData: FormData): Promise<ActionResult> {
 
 // ---------- handing jobs to the PC program (contract: DAEMON_API.md "발송") ----------
 
-export type SendPayload = {
-  job_id: number;
-  recipients: { id: number; name: string; text: string }[];
-  images: { name: string; mime: string; data_base64: string }[];
-  /** Other attachments, sent as KakaoTalk files after the images; only PC programs with "files" in /status take them. */
-  files: { name: string; mime: string; data_base64: string }[];
-  /** Images and files before the text. */
-  image_first: boolean;
-  /** Old 1~5 speed, still sent for PC programs that do not read interval_ms. */
-  speed_rate: number;
-  /** Recipients between KakaoTalk restarts ("restart" mode); null for none. */
-  split_send_count: number | null;
-  /** Pause after each recipient, in milliseconds. */
-  interval_ms: number;
-  /** "restart": restart PC KakaoTalk every split_send_count recipients; "normal": never. */
-  send_mode: SendMode;
-};
-
-const SEND_ERRORS = new Set([
-  "not_found",
-  "duplicate_name",
-  "room_mismatch",
-  "send_failed",
-  "kakao_not_ready",
-  "input_not_empty",
-  "partial_sent",
-  "unknown_result",
-  "dry_run",
-]);
-
 /** Loads the not-yet-sent part of a job for the PC program and marks the job as sending. */
 export async function getSendPayload(jobId: number): Promise<{ ok: true; payload: SendPayload } | { ok: false; error: string }> {
   const user = await requireUser();
-  const job = db
-    .prepare(
-      "SELECT id, status, speed_rate, split_send_count, interval_ms, send_mode, image_first FROM send_jobs WHERE id = ? AND user_id = ?",
-    )
-    .get(jobId, user.id) as
-    | {
-        id: number;
-        status: string;
-        speed_rate: number;
-        split_send_count: number | null;
-        interval_ms: number | null;
-        send_mode: string | null;
-        image_first: number;
-      }
-    | undefined;
-  if (!job) return { ok: false, error: "발송 요청을 찾을 수 없습니다." };
-  if (job.status !== "queued" && job.status !== "sending") return { ok: false, error: "대기 중인 요청만 보낼 수 있습니다." };
-
-  const recipients = db
-    .prepare("SELECT id, name, text FROM send_job_recipients WHERE job_id = ? AND status = 'pending' ORDER BY id")
-    .all(jobId) as SendPayload["recipients"];
-  if (recipients.length === 0) return { ok: false, error: "보낼 사람이 남아 있지 않습니다." };
-
-  const files = db.prepare("SELECT file_name, mime, path FROM send_job_files WHERE job_id = ? ORDER BY id").all(jobId) as {
-    file_name: string;
-    mime: string;
-    path: string;
-  }[];
-  const attachments = await Promise.all(
-    files.map(async (file) => ({
-      name: file.file_name,
-      mime: file.mime,
-      data_base64: (await readFile(path.join(DATA_DIR, file.path))).toString("base64"),
-    })),
-  );
-
-  db.prepare("UPDATE send_jobs SET status = 'sending' WHERE id = ?").run(jobId);
-  refresh();
-  return {
-    ok: true,
-    payload: {
-      job_id: jobId,
-      recipients: recipients.map((row) => ({ id: row.id, name: row.name, text: row.text })),
-      images: attachments.filter((file) => isImageType(file.mime)),
-      files: attachments.filter((file) => !isImageType(file.mime)),
-      image_first: job.image_first === 1,
-      speed_rate: job.speed_rate,
-      split_send_count: job.split_send_count,
-      // Jobs saved before interval_ms existed: interval from the old 1~5 speed, and no restarts.
-      interval_ms: job.interval_ms ?? LEGACY_INTERVAL_MS[job.speed_rate] ?? 800,
-      send_mode: job.send_mode === "restart" ? "restart" : "normal",
-    },
-  };
+  if (!(await keepLastResults(user.id))) return { ok: false, error: "PC 프로그램이 응답하지 않습니다. 잠시 뒤 다시 눌러 주세요." };
+  const loaded = await loadSendPayload(user.id, jobId);
+  if (loaded.ok) refresh();
+  return loaded;
 }
 
 /**
@@ -407,25 +291,20 @@ export async function recordSendResults(
   finished: boolean,
 ): Promise<ActionResult> {
   const user = await requireUser();
-  const job = db.prepare("SELECT id FROM send_jobs WHERE id = ? AND user_id = ?").get(jobId, user.id);
-  if (!job) return { ok: false, error: "발송 요청을 찾을 수 없습니다." };
-
-  transaction(() => {
-    const update = db.prepare("UPDATE send_job_recipients SET status = ?, error = ? WHERE id = ? AND job_id = ?");
-    for (const result of results.slice(0, 5000)) {
-      if (!Number.isInteger(result.id) || (result.status !== "sent" && result.status !== "failed")) continue;
-      const error = result.status === "failed" ? (SEND_ERRORS.has(result.error ?? "") ? result.error! : "send_failed") : null;
-      update.run(result.status, error, result.id, jobId);
-    }
-    if (finished) {
-      const { pending } = db
-        .prepare("SELECT count(*) AS pending FROM send_job_recipients WHERE job_id = ? AND status = 'pending'")
-        .get(jobId) as { pending: number };
-      db.prepare("UPDATE send_jobs SET status = ? WHERE id = ? AND status != 'canceled'").run(pending === 0 ? "done" : "queued", jobId);
-    }
-  });
+  if (!saveSendResults(user.id, jobId, results, finished)) return { ok: false, error: "발송 요청을 찾을 수 없습니다." };
   refresh();
   return { ok: true };
+}
+
+/** Ends a job left "sending" that nobody follows any more; people without a result are never sent again by it. */
+export async function closeJob(id: number): Promise<ActionResult> {
+  const user = await requireUser();
+  if (!db.prepare("SELECT 1 FROM send_jobs WHERE id = ? AND user_id = ? AND status = 'sending'").get(id, user.id)) return { ok: false, error: "보내는 중인 요청이 아닙니다." };
+  const how = await closeLostJob(user.id, id);
+  refresh();
+  if (how === "offline") return { ok: false, error: "PC 프로그램이 응답하지 않아 결과를 알 수 없습니다. PC 프로그램이 켜진 뒤 다시 눌러 주세요." };
+  if (how === "running") return { ok: false, error: "PC 프로그램이 아직 보내고 있습니다." };
+  return { ok: true, message: how === "recorded" ? "PC 프로그램에 남아 있던 결과를 기록했습니다." : "결과를 알 수 없는 사람은 ‘보냈는지 알 수 없음’으로 정리했습니다. 채팅방에서 확인해 주세요." };
 }
 
 export async function cancelJob(id: number): Promise<ActionResult> {

@@ -81,7 +81,18 @@ const BAD_REQUEST_LABELS: Record<string, string> = {
 };
 
 /** A refusal or error answered by the PC program itself; its message is written for the user. */
-export class DaemonError extends Error {}
+export class DaemonError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+  /** It certainly did not take the request (a 5xx may have come after it started). */
+  get refused() {
+    return this.status >= 400 && this.status < 500;
+  }
+}
 
 async function call<T>(path: string, init?: RequestInit, timeoutMs = 4000): Promise<T> {
   const res = await fetch(`${DAEMON_URL}${path}`, {
@@ -94,15 +105,15 @@ async function call<T>(path: string, init?: RequestInit, timeoutMs = 4000): Prom
     // Busy or not ready: the body says which state, so say that instead of a bare status code.
     const body = (await res.json().catch(() => null)) as { status?: string } | null;
     const state = body?.status;
-    if (state) throw new DaemonError(`PC 프로그램이 지금 받을 수 없습니다: ${DAEMON_STATE_LABELS[state] ?? state}`);
+    if (state) throw new DaemonError(`PC 프로그램이 지금 받을 수 없습니다: ${DAEMON_STATE_LABELS[state] ?? state}`, res.status);
   }
   if (res.status === 400) {
     // A refused request (mostly images the PC program cannot send): say why instead of a bare 400.
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     const label = body?.error ? BAD_REQUEST_LABELS[body.error] : undefined;
-    if (label) throw new DaemonError(label);
+    if (label) throw new DaemonError(label, res.status);
   }
-  if (!res.ok) throw new DaemonError(`PC 프로그램 응답 오류 (${res.status})`);
+  if (!res.ok) throw new DaemonError(`PC 프로그램 응답 오류 (${res.status})`, res.status);
   return (await res.json()) as T;
 }
 
@@ -142,5 +153,11 @@ export const startSend = (payload: unknown) =>
   call<{ ok: boolean }>("/send", { method: "POST", body: JSON.stringify(payload) }, 30000);
 
 export const getSendResult = () => call<SendResult>("/send/result");
+
+/**
+ * Failures after which the person may still have got something: never sent again without a look at the chat.
+ * send_failed too: the Windows PC program also says it when the send button was pressed but stayed active for 5 s.
+ */
+export const MAYBE_SENT = new Set(["send_failed", "partial_sent", "unknown_result"]);
 
 export const stopSend = () => call<{ ok: boolean }>("/send/stop", { method: "POST", body: "{}" });
