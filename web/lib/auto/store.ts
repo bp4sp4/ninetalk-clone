@@ -4,8 +4,8 @@ import { db, getSetting } from "../db";
 import type { StoredFile } from "../jobs";
 import { allCareStudents, autoOffStudents, studentLinks } from "../students";
 import type { Snapshot } from "../sd/types";
-import { localDate } from "./schedule";
-import { commonValues, examOver, fillTemplate, forStudent, RULE_INFO, RULE_KINDS, targetsOn, tokenValues, type AdminPeriod, type RuleKind } from "./rules";
+import { atTime, localDate, phaseOf } from "./schedule";
+import { commonValues, examOver, fillTemplate, forStudent, RULE_INFO, RULE_KINDS, studentSemester, takenByOther, targetsOn, tokenValues, type AdminPeriod, type RuleKind } from "./rules";
 
 export type Rule = { kind: RuleKind; enabledAt: number | null; time: string; text: string; imageFirst: boolean; periods: AdminPeriod[]; files: StoredFile[] };
 export type RunStatus = "planned" | "sending" | "done" | "empty" | "held" | "missed" | "canceled" | "failed";
@@ -86,8 +86,9 @@ export const recentRuns = (limit = 30): Run[] =>
 export const runsWith = (status: RunStatus): Run[] =>
   (db.prepare("SELECT * FROM auto_runs WHERE status = ? ORDER BY send_at, id").all(status) as RunRow[]).map(toRun);
 
-export type SkipReason = "unlinked" | "off" | "sent" | "unsure" | "no_value" | "too_long" | "no_text" | "over";
+export type SkipReason = "other_notice" | "unlinked" | "off" | "sent" | "unsure" | "no_value" | "too_long" | "no_text" | "over";
 export const SKIP_LABELS: Record<SkipReason, string> = {
+  other_notice: "같은 날 다른 안내(진도 0%·출석 미달)에서 보냄",
   unlinked: "카톡 이름 연결 안 됨",
   off: "자동발송 제외",
   sent: "이미 보냄",
@@ -101,6 +102,34 @@ export type Audience = {
   people: { studentId: number; name: string; kakaoName: string; allCare: boolean; keys: string[]; text: string }[];
   skipped: { studentId: number; name: string; reason: SkipReason; detail?: string }[];
 };
+
+/** The rule is on and that day's run is still to come (or under way): not missed, canceled or over. */
+function willStillRun(rule: Rule, date: string): boolean {
+  if (rule.enabledAt === null || rule.enabledAt > atTime(date, rule.time).getTime()) return false;
+  const run = getRun(rule.kind, date);
+  return !run || ["planned", "sending", "held"].includes(run.status);
+}
+
+/**
+ * Who of the notice's students gets the other of 진도 0% and 출석 미달 instead. 출석 미달 never goes first (orderProblem
+ * in lib/auto-actions.ts), so it still reaches whoever the 진도 0% notice should have and did not.
+ */
+function leftToOther(rule: Rule, courses: Snapshot["courses"], date: string): Set<string> {
+  if (rule.kind === "attendance" && willStillRun(getRule("not_started"), date)) return takenByOther(rule.kind, courses, date);
+  if (rule.kind === "not_started" && getRule("attendance").enabledAt !== null && getRun("attendance", date)?.status !== "canceled") return takenByOther(rule.kind, courses, date);
+  return new Set();
+}
+
+/** Students who get an automatic notice later today, with its time: a message by hand could say the same twice. */
+export function dueToday(snapshot: Snapshot, now: Date): Map<number, string> {
+  const today = localDate(now);
+  const due = new Map<number, string>();
+  for (const rule of getRules()) {
+    if (!willStillRun(rule, today) || (!getRun(rule.kind, today) && phaseOf(now, today, rule.time) === "missed")) continue;
+    for (const { studentId } of audienceOf(rule, snapshot, today).people) if (!due.has(studentId) || rule.time < due.get(studentId)!) due.set(studentId, rule.time);
+  }
+  return due;
+}
 
 /**
  * Who gets the notice on a day with the students as given, and who does not and why. now ("YYYY-MM-DD HH:MM"): it is
@@ -116,6 +145,7 @@ export function audienceOf(rule: Rule, { courses, manager: managerName }: Pick<S
   );
   const audience: Audience = { people: [], skipped: [] };
   const common = commonValues(getSender(managerName), rule.periods.find((period) => period.date === date));
+  const other = leftToOther(rule, courses, date);
   for (const target of targetsOn(rule.kind, courses, date, rule.periods.map((period) => period.date))) {
     const { studentId, name } = target;
     const skip = (reason: SkipReason, detail?: string) => audience.skipped.push({ studentId, name, reason, detail });
@@ -123,6 +153,7 @@ export function audienceOf(rule: Rule, { courses, manager: managerName }: Pick<S
     const keys = target.keys.filter((key) => !sent.get(key, studentId));
     const kakaoName = links.get(studentId);
     if (keys.length === 0) skip(target.keys.some((key) => (sent.get(key, studentId) as { unsure: number | null }).unsure === 1) ? "unsure" : "sent");
+    else if (other.has(studentSemester(target.matches[0].course))) skip("other_notice");
     else if (off.has(studentId)) skip("off");
     else if (!kakaoName) skip("unlinked");
     else if (now && rule.kind === "exam_absent" && target.matches.every((match) => examOver(match, now))) skip("over");

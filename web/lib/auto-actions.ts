@@ -37,6 +37,17 @@ const TOO_LATE = " 오늘 보낼 시간은 이미 지났습니다. 오늘 것도
 const needsPhone = (text: string) => text.includes("{담당자번호}") && !getSetting("sender_phone");
 const NO_PHONE = "문구에 {담당자번호}가 있습니다. 아래 ‘문구에 들어가는 내 정보’에 번호를 먼저 넣어 주세요.";
 
+/**
+ * 출석 미달 reaches whoever 진도 0% was for and did not get it, e.g. because KakaoTalk was locked. Before it, it would
+ * leave them to a notice that may never go out.
+ */
+function orderProblem(kind: RuleKind, time: string): string | null {
+  if (kind !== "not_started" && kind !== "attendance") return null;
+  const other = getRule(kind === "attendance" ? "not_started" : "attendance");
+  if (other.enabledAt === null || (kind === "attendance" ? other.time <= time : time <= other.time)) return null;
+  return `진도 0% 안내는 출석 미달 안내와 같은 시간이거나 더 일러야 합니다. 같은 학생에게 한 통만 보내기 위해서입니다. ${RULE_INFO[other.kind].label}의 시간은 ${other.time}입니다.`;
+}
+
 /** Saves a notice. keepFiles: names of the saved files to keep; the form's "files" are added. */
 export async function saveRule(form: FormData): Promise<ActionResult> {
   await requireUser();
@@ -77,6 +88,8 @@ export async function saveRule(form: FormData): Promise<ActionResult> {
 
   const before = getRule(kind);
   if (before.enabledAt !== null && needsPhone(text)) return { ok: false, error: NO_PHONE };
+  const order = before.enabledAt !== null && orderProblem(kind, time);
+  if (order) return { ok: false, error: order };
   const { files, problem } = filesOf(form);
   const keep = before.files.filter((file) => kept.has(file.path));
   const total = problem ?? attachmentsProblem([...keep.map((file) => ({ name: file.file_name, type: file.mime, size: file.size })), ...files]);
@@ -114,6 +127,8 @@ export async function setRuleEnabled(kind: string, enabled: boolean): Promise<Ac
     if (!db.prepare("SELECT 1 FROM auto_rules WHERE kind = ?").get(kind)) return { ok: false, error: "문구를 확인하고 저장한 뒤 켜 주세요." };
     if (kind === "admin" && rule.periods.length === 0) return { ok: false, error: "보낼 날짜와 신청 기간을 먼저 넣어 주세요." };
     if (needsPhone(rule.text)) return { ok: false, error: NO_PHONE };
+    const order = orderProblem(kind, rule.time);
+    if (order) return { ok: false, error: order };
   }
   transaction(() => {
     db.prepare("UPDATE auto_rules SET enabled_at = ? WHERE kind = ?").run(enabled ? (rule.enabledAt ?? Date.now()) : null, kind);
