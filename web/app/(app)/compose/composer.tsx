@@ -222,12 +222,12 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
                 <div className="relative mt-4">
                   <input className="input" placeholder="그룹 밖의 친구를 이름으로 찾아 추가" value={friendQuery} onChange={(event) => setFriendQuery(event.target.value)} />
                   {searchResults.length > 0 && (
-                    <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-border bg-surface shadow-lg">
+                    <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-y-auto rounded-xl border border-border bg-surface shadow-lg">
                       {searchResults.map((friend) => (
                         <li key={friend.id}>
                           <button
                             type="button"
-                            className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-black/[0.03]"
+                            className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-fill"
                             onClick={() => {
                               setExtraIds((current) => new Set(current).add(friend.id));
                               setFriendQuery("");
@@ -247,7 +247,7 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
                     {friends
                       .filter((friend) => extraIds.has(friend.id))
                       .map((friend) => (
-                        <span key={friend.id} className="flex items-center gap-1 rounded bg-black/[0.05] px-2 py-0.5 text-xs">
+                        <span key={friend.id} className="flex items-center gap-1 rounded bg-fill px-2 py-0.5 text-xs">
                           {friend.name}
                           <button type="button" aria-label={`${friend.name} 빼기`} onClick={() => toggleSet(setExtraIds, friend.id)}>
                             ✕
@@ -271,7 +271,7 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
           <section className="card p-5">
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <h2 className="mr-auto font-bold">2. 메시지</h2>
-              <div className="flex rounded-lg bg-black/[0.04] p-1 text-sm">
+              <div className="flex rounded-xl bg-fill p-1 text-sm">
                 {(["Honorific", "TalkDown"] as const).map((value) => (
                   <button
                     key={value}
@@ -315,12 +315,12 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
             <h2 className="mb-3 font-bold">3. 사진·파일 (선택)</h2>
             <div className="flex flex-wrap gap-3">
               {attachments.map((attachment, index) => (
-                <div key={attachment.url ?? `${attachment.file.name}-${index}`} className="relative h-24 w-24 overflow-hidden rounded-lg border border-border">
+                <div key={attachment.url ?? `${attachment.file.name}-${index}`} className="relative h-24 w-24 overflow-hidden rounded-xl border border-border">
                   {attachment.url ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={attachment.url} alt={attachment.file.name} className="h-full w-full object-cover" />
                   ) : (
-                    <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-black/[0.03] px-2 text-center">
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-fill px-2 text-center">
                       <span className="text-2xl" aria-hidden>
                         📄
                       </span>
@@ -339,7 +339,7 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
                 </div>
               ))}
               {attachments.length < MAX_ATTACHMENTS && (
-                <label className="flex h-24 w-24 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted hover:bg-black/[0.02]">
+                <label className="flex h-24 w-24 cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted hover:bg-fill">
                   <span className="text-xl">＋</span>
                   {attachments.length}/{MAX_ATTACHMENTS}
                   <input
@@ -376,8 +376,8 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
                   role="radio"
                   aria-checked={speedPreset === key}
                   onClick={() => setSpeedPreset(key)}
-                  className={`rounded-lg border px-3 py-2 text-left text-sm transition-colors ${
-                    speedPreset === key ? "border-accent bg-accent/10 font-medium" : "border-border hover:bg-black/[0.03]"
+                  className={`rounded-xl border px-3 py-2 text-left text-sm transition-colors ${
+                    speedPreset === key ? "border-accent bg-accent/10 font-medium" : "border-border hover:bg-fill"
                   }`}
                 >
                   <span className="block">{label}</span>
@@ -494,9 +494,9 @@ function PreviewImages({ attachments }: { attachments: Attachment[] }) {
       {attachments.map((attachment, index) =>
         attachment.url ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img key={attachment.url} src={attachment.url} alt="" className="h-28 w-28 rounded-lg object-cover" />
+          <img key={attachment.url} src={attachment.url} alt="" className="h-28 w-28 rounded-xl object-cover" />
         ) : (
-          <div key={`${attachment.file.name}-${index}`} className="flex w-full items-center gap-2 rounded-lg bg-white px-3 py-2 text-xs text-black">
+          <div key={`${attachment.file.name}-${index}`} className="flex w-full items-center gap-2 rounded-xl bg-white px-3 py-2 text-xs text-black">
             <span aria-hidden>📄</span>
             <span className="min-w-0 flex-1 truncate">{attachment.file.name}</span>
             <span className="text-black/50">{formatBytes(attachment.file.size)}</span>

@@ -1,0 +1,132 @@
+"use server";
+
+import { refresh } from "next/cache";
+import { requireUser } from "./auth";
+import type { ActionResult } from "./actions";
+import { db, transaction } from "./db";
+import { addJobFiles, filesOf, insertJob, storeFiles } from "./jobs";
+import { forgetEmptyRuns } from "./auto/store";
+import { blankLeft, CARE_END, CARE_START, isActive, mayStillGet, TOKENS } from "./auto/rules";
+import { localDate } from "./auto/schedule";
+import { SPEED_PRESETS } from "./send-speed";
+import { OfficeError } from "./office";
+import { currentSnapshot, refreshSnapshot, studentLinks } from "./students";
+
+const MAX_TEXT = 3000;
+
+export async function reloadStudents(): Promise<ActionResult> {
+  await requireUser();
+  try {
+    await refreshSnapshot();
+    return { ok: true, message: "학생 정보를 새로 불러왔습니다." };
+  } catch (error) {
+    if (error instanceof OfficeError) return { ok: false, error: error.message };
+    throw error;
+  } finally {
+    refresh();
+  }
+}
+
+const isStudent = (id: unknown): id is number => Number.isInteger(id) && (currentSnapshot()?.courses.some((course) => course.studentId === id) ?? false);
+
+/** Ties students to KakaoTalk friends by name; an empty name removes the tie. One that cannot be tied keeps what it had. */
+export async function linkStudents(links: { studentId: number; kakaoName: string }[]): Promise<ActionResult> {
+  await requireUser();
+  if (!Array.isArray(links) || links.length > 5000 || !links.every((link) => isStudent(link?.studentId) && typeof link.kakaoName === "string")) {
+    return { ok: false, error: "학생 정보가 바뀌었습니다. 새로 불러온 뒤 다시 해 주세요." };
+  }
+  if (links.some((link) => link.kakaoName.trim().length > 50)) return { ok: false, error: "카톡 이름은 50자까지입니다." };
+  const taken: string[] = [];
+  const courses = currentSnapshot()?.courses ?? [];
+  const today = localDate(new Date());
+  transaction(() => {
+    for (const { studentId, kakaoName } of links) {
+      const name = kakaoName.trim();
+      // Two students on one friend: that friend would get the other one's notices.
+      const other = name ? (db.prepare("SELECT student_id FROM student_links WHERE kakao_name = ? AND student_id != ?").get(name, studentId) as { student_id: number } | undefined) : undefined;
+      const holder = other && courses.find((course) => course.studentId === other.student_id && mayStillGet(course, today));
+      if (holder) {
+        taken.push(`‘${name}’은(는) 이미 ${holder.name}(${holder.loginId}) 학생과 연결되어 있습니다.${isActive(holder) ? "" : ` 그 학생은 ${holder.statusName} 상태이고, 종강일이 지나면 바꿀 수 있습니다.`}`);
+        continue;
+      }
+      // Somebody who left, canceled or finished would hold the name for ever.
+      if (other) db.prepare("DELETE FROM student_links WHERE student_id = ?").run(other.student_id);
+      db.prepare("DELETE FROM student_links WHERE student_id = ?").run(studentId);
+      if (name) db.prepare("INSERT INTO student_links (student_id, kakao_name) VALUES (?, ?)").run(studentId, name);
+    }
+    forgetEmptyRuns();
+  });
+  refresh();
+  const done = links.length - taken.length;
+  if (taken.length > 0) {
+    const who = taken[0] + (taken.length > 1 ? ` 이런 학생이 ${taken.length - 1}명 더 있습니다.` : "");
+    return { ok: false, error: done > 0 ? `${done}명은 연결했습니다. ${who}` : who };
+  }
+  return { ok: true, message: links.length > 1 ? `${done}명을 카톡 친구와 연결했습니다.` : undefined };
+}
+
+export async function setAutoOff(studentId: number, off: boolean): Promise<ActionResult> {
+  await requireUser();
+  if (!isStudent(studentId)) return { ok: false, error: "학생을 찾을 수 없습니다." };
+  if (off) db.prepare("INSERT INTO student_auto_off (student_id) VALUES (?) ON CONFLICT DO NOTHING").run(studentId);
+  else db.prepare("DELETE FROM student_auto_off WHERE student_id = ?").run(studentId);
+  forgetEmptyRuns();
+  refresh();
+  return { ok: true };
+}
+
+/** Decides who gets the 올케어반 parts of a text. */
+export async function setAllCare(studentIds: number[], on: boolean): Promise<ActionResult> {
+  await requireUser();
+  if (!Array.isArray(studentIds) || studentIds.length === 0 || !studentIds.every(isStudent)) return { ok: false, error: "학생을 찾을 수 없습니다." };
+  const change = db.prepare(on ? "INSERT INTO student_all_care (student_id) VALUES (?) ON CONFLICT DO NOTHING" : "DELETE FROM student_all_care WHERE student_id = ?");
+  transaction(() => studentIds.forEach((id) => change.run(id)));
+  refresh();
+  return { ok: true, message: studentIds.length > 1 ? `${studentIds.length}명을 올케어반${on ? "으로 표시" : "에서 해제"}했습니다.` : undefined };
+}
+
+/** A job with each student's own text, as shown and edited on the page. It is sent from 발송 내역 after a confirm. */
+export async function createStudentJob(form: FormData): Promise<ActionResult> {
+  const user = await requireUser();
+  let people: { studentId: number; text: string }[];
+  try {
+    people = JSON.parse(String(form.get("people") ?? "[]"));
+  } catch {
+    return { ok: false, error: "받는 학생 정보가 올바르지 않습니다." };
+  }
+  const { files, problem } = filesOf(form);
+  if (problem) return { ok: false, error: problem };
+  if (!Array.isArray(people) || people.length === 0) return { ok: false, error: "받는 학생을 한 명 이상 고르세요." };
+  if (new Set(people.map((person) => person?.studentId)).size !== people.length) return { ok: false, error: "같은 학생이 두 번 들어 있습니다." };
+
+  const links = studentLinks();
+  const recipients: { name: string; text: string }[] = [];
+  for (const person of people) {
+    const name = isStudent(person?.studentId) ? links.get(person.studentId) : undefined;
+    const text = typeof person?.text === "string" ? person.text.trim() : "";
+    if (!name) return { ok: false, error: "카톡 이름이 연결되지 않은 학생이 있습니다." };
+    if (!text && files.length === 0) return { ok: false, error: `${name}님에게 보낼 문구가 비어 있습니다.` };
+    if (text.length > MAX_TEXT) return { ok: false, error: `${name}님 문구가 ${MAX_TEXT}자를 넘습니다.` };
+    const left = [...TOKENS, CARE_START, CARE_END].filter((token) => text.includes(token));
+    if (left.length > 0) return { ok: false, error: `${name}님 문구에 채워지지 않은 표시가 남아 있습니다: ${left.join(" ")}` };
+    const blank = blankLeft(text);
+    if (blank) return { ok: false, error: `${name}님 문구에 아직 채우지 않은 자리(${blank})가 있습니다.` };
+    recipients.push({ name, text });
+  }
+
+  // Files first: a job must never exist without the files it was made with.
+  const stored = await storeFiles(`hand-${Date.now()}`, files);
+  const jobId = transaction(() => {
+    const { id } = insertJob({
+      userId: user.id,
+      title: (recipients[0].text.split(/\r?\n/)[0].replaceAll(recipients[0].name, "○○") || "사진·파일 메시지").slice(0, 40),
+      speed: SPEED_PRESETS.normal,
+      imageFirst: form.get("imageFirst") === "on",
+      recipients,
+    });
+    addJobFiles(id, stored);
+    return id;
+  });
+  refresh();
+  return { ok: true, id: jobId };
+}

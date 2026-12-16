@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useConfirm } from "@/components/confirm-sheet";
 import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
-import { cancelJob, getSendPayload, recordSendResults } from "@/lib/actions";
+import { cancelJob, closeJob, getSendPayload, recordSendResults } from "@/lib/actions";
 import type { JobSummary } from "@/lib/data";
 import {
   DAEMON_STATE_LABELS,
@@ -21,10 +22,10 @@ import {
 } from "@/lib/daemon";
 
 const STATUS: Record<JobSummary["status"], { label: string; className: string }> = {
-  queued: { label: "대기 중", className: "bg-amber-100 text-amber-800" },
-  sending: { label: "발송 중", className: "bg-blue-100 text-blue-800" },
-  done: { label: "완료", className: "bg-emerald-100 text-emerald-800" },
-  canceled: { label: "취소됨", className: "bg-black/[0.06] text-muted" },
+  queued: { label: "대기 중", className: "bg-warn-soft text-warn" },
+  sending: { label: "발송 중", className: "bg-accent-soft text-accent" },
+  done: { label: "완료", className: "bg-ok-soft text-ok" },
+  canceled: { label: "취소됨", className: "bg-fill text-muted" },
 };
 
 const POLL_MS = 1500;
@@ -66,6 +67,7 @@ function unsupportedReason(job: JobSummary, support: Support) {
 
 export function JobsList({ jobs }: { jobs: JobSummary[] }) {
   const { pending, notice, setNotice, run } = useAction();
+  const { ask, sheet } = useConfirm();
   const [active, setActive] = useState<ActiveRun | null>(null);
   const [starting, setStarting] = useState(false);
   // What the PC program can send besides text (images: Mac and Windows; files: Windows). null = unknown.
@@ -137,7 +139,7 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
         else await recordSendResults(sendingJob.id, result.results, true);
       })
       .catch(() => {
-        /* PC program offline: the row offers "대기로 되돌리기" */
+        /* PC program offline: the row offers "결과 정리하기" */
       });
     return () => {
       canceled = true;
@@ -180,11 +182,14 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
       }
     }
     if (
-      !confirm(
-        `${remaining}명에게 PC 카카오톡으로 실제 메시지를 보냅니다${job.fileCount > 0 ? ` (${attachmentLabel(job)} 포함)` : ""}.\n` +
+      !(await ask({
+        title: `${remaining}명에게 카톡을 보낼까요?`,
+        body:
+          `${job.fileCount > 0 ? `${attachmentLabel(job)}도 함께 보냅니다. ` : ""}실제로 전송되며 되돌릴 수 없습니다.\n` +
           "보내는 동안 이 화면을 열어 두고, PC 카카오톡은 건드리지 마세요." +
           accountNote(daemon),
-      )
+        yes: "보내기",
+      }))
     )
       return;
     setNotice(null);
@@ -208,12 +213,18 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
     try {
       await startSend(loaded.payload);
     } catch (error) {
-      // getSendPayload marked the job as sending; put it back in the queue.
-      await recordSendResults(job.id, [], true);
-      // Only the PC program's own answers are worded for the user; network errors ("Failed to fetch") are not.
-      const reason = error instanceof DaemonError ? error.message : "PC 프로그램이 켜져 있는지 확인해 주세요.";
-      setNotice({ tone: "error", text: `PC 프로그램이 발송을 시작하지 못했습니다. ${reason}` });
-      return;
+      if (error instanceof DaemonError && error.refused) {
+        // getSendPayload marked the job as sending; put it back in the queue.
+        await recordSendResults(job.id, [], true);
+        setNotice({ tone: "error", text: `PC 프로그램이 발송을 시작하지 못했습니다. ${error.message}` });
+        return;
+      }
+      // No clear answer: it may have started anyway. Back in the queue, the same people could get it twice.
+      const result = await getSendResult().catch(() => null);
+      if (result?.job_id !== job.id) {
+        setNotice({ tone: "error", text: "PC 프로그램이 답하지 않아 보냈는지 알 수 없습니다. 채팅방을 확인한 뒤 ‘결과 정리하기’를 눌러 주세요." });
+        return;
+      }
     }
     follow(job.id, loaded.payload.recipients.length);
   };
@@ -233,12 +244,13 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
   // Arriving from the composer (/jobs?send=<id>): offer to send the request just made. start() still asks.
   const router = useRouter();
   const sendParam = Number(useSearchParams().get("send"));
-  const offered = useRef(false);
+  // The number, not just "done": this page stays alive in the background and is shown again for the next request.
+  const offered = useRef(0);
   useEffect(() => {
-    if (!sendParam || offered.current || active) return;
+    if (!sendParam || offered.current === sendParam || active) return;
     const job = jobs.find((item) => item.id === sendParam && item.status === "queued");
     if (!job) return;
-    offered.current = true;
+    offered.current = sendParam;
     router.replace("/jobs", { scroll: false });
     // After the page has painted, so the list is visible behind the confirm dialog.
     setTimeout(() => start(job), 0);
@@ -247,10 +259,10 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
 
   if (jobs.length === 0) {
     return (
-      <div className="card p-10 text-center text-sm text-muted">
+      <div className="card p-14 text-center text-[15px] text-muted">
         아직 발송 요청이 없습니다.{" "}
-        <Link href="/compose" className="text-accent underline">
-          메시지 작성
+        <Link href="/students" className="text-accent underline">
+          학생 카톡
         </Link>
         에서 첫 요청을 만들어 보세요.
       </div>
@@ -259,13 +271,14 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
 
   return (
     <div>
+      {sheet}
       <NoticeBar notice={notice} onClose={() => setNotice(null)} />
       {active && (
-        <div className="card mb-4 flex flex-wrap items-center gap-3 p-4" role="status">
+        <div className="card mb-4 flex flex-wrap items-center gap-3 p-5" role="status">
           <div className="min-w-0 flex-1">
             <p className="font-medium">PC 카카오톡으로 보내는 중 · {active.handled} / {active.total}명 처리</p>
             <p className="text-xs text-muted">이 화면을 닫지 마세요. 사람이 보내는 속도보다 느리게 한 명씩 보냅니다.</p>
-            <div className="mt-2 h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-black/10">
+            <div className="mt-2 h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-fill-strong">
               <div className="h-full bg-accent" style={{ width: `${active.total ? (active.handled / active.total) * 100 : 0}%` }} />
             </div>
           </div>
@@ -274,27 +287,27 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
           </button>
         </div>
       )}
-      <ul className="card divide-y divide-border">
+      <ul className="card p-2">
         {jobs.map((job) => {
           const status = STATUS[job.status];
           const progress = job.total ? Math.round(((job.sent + job.failed) / job.total) * 100) : 0;
           const isActive = active?.jobId === job.id;
           return (
             <li key={job.id} className="flex flex-wrap items-center gap-3 p-4">
-              <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${status.className}`}>{status.label}</span>
+              <span className={`tag ${status.className}`}>{status.label}</span>
               <div className="min-w-0 flex-1">
-                <p className="truncate font-medium">{job.title}</p>
-                <p className="text-xs text-muted">
+                <p className="truncate text-base font-bold">{job.title}</p>
+                <p className="mt-0.5 text-sm text-muted">
                   {formatTime(job.createdAt)} · {job.total}명{job.fileCount > 0 && ` · ${attachmentLabel(job)}`}
                   {(job.sent > 0 || job.failed > 0) && ` · 성공 ${job.sent} / 실패 ${job.failed}`}
                 </p>
                 {job.status === "sending" && (
-                  <div className="mt-2 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-black/10">
+                  <div className="mt-2 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-fill-strong">
                     <div className="h-full bg-accent" style={{ width: `${progress}%` }} />
                   </div>
                 )}
                 {job.failures.length > 0 && (
-                  <details className="mt-1 text-xs text-muted">
+                  <details className="mt-1 text-sm text-muted">
                     <summary className="cursor-pointer">실패 {job.failed}명 보기</summary>
                     <ul className="mt-1 space-y-0.5">
                       {job.failures.map((failure, index) => (
@@ -306,7 +319,7 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
                   </details>
                 )}
                 {job.status === "queued" && support && unsupportedReason(job, support) && (
-                  <p className="mt-1 text-xs text-muted">{unsupportedReason(job, support)}</p>
+                  <p className="mt-1 text-sm text-muted">{unsupportedReason(job, support)}</p>
                 )}
               </div>
               {job.status === "queued" && (
@@ -317,14 +330,14 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
                     disabled={starting || pending || active !== null || (support !== null && unsupportedReason(job, support) !== null)}
                     onClick={() => start(job)}
                   >
-                    PC 프로그램으로 발송
+                    보내기
                   </button>
                   <button
                     type="button"
                     className="btn"
                     disabled={pending || starting}
-                    onClick={() => {
-                      if (confirm("이 발송 요청을 취소할까요?")) run(() => cancelJob(job.id));
+                    onClick={async () => {
+                      if (await ask({ title: "이 발송을 취소할까요?", yes: "취소하기" })) run(() => cancelJob(job.id));
                     }}
                   >
                     취소
@@ -336,13 +349,12 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
                   type="button"
                   className="btn"
                   disabled={pending}
-                  title="PC 프로그램이 이 요청을 보내고 있지 않을 때만 쓰세요."
-                  onClick={() => {
-                    if (confirm("PC 프로그램이 이 요청을 보내고 있지 않나요? 남은 사람을 대기 중으로 되돌립니다."))
-                      run(() => recordSendResults(job.id, [], true));
+                  onClick={async () => {
+                    if (await ask({ title: "이 발송의 결과를 정리할까요?", body: "PC 프로그램에 남은 결과를 기록합니다. 결과가 없는 사람은 ‘보냈는지 알 수 없음’이 되고, 두 번 가지 않게 다시 보내지 않습니다.", yes: "정리하기" }))
+                      run(() => closeJob(job.id));
                   }}
                 >
-                  대기로 되돌리기
+                  결과 정리하기
                 </button>
               )}
             </li>

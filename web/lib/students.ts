@@ -1,0 +1,88 @@
+import "server-only";
+// The token owner's students on this PC: the office's last answer, and which KakaoTalk friend each one is.
+import { db, getSetting, setSetting, transaction } from "./db";
+import { fetchStudents, OFFICE_ORIGIN, OfficeError, TOKEN_MARK } from "./office";
+import { parseSnapshot, type Snapshot } from "./sd/types";
+
+export type StoredSnapshot = Snapshot & { fetchedAt: number };
+
+/** The office gets the list every 10 minutes; older than this, nothing is sent on its own. */
+const STALE_MS = 60 * 60_000;
+/** Difference between this PC's clock and the office's that stops automatic sending. */
+const MAX_CLOCK_SKEW_MS = 10 * 60_000;
+
+const store = globalThis as unknown as { ninetalkSnapshot?: StoredSnapshot | null; ninetalkLoading?: Promise<StoredSnapshot> | null; ninetalkProblem?: string };
+
+export function currentSnapshot(): StoredSnapshot | null {
+  if (store.ninetalkSnapshot !== undefined) return store.ninetalkSnapshot;
+  const row = db.prepare("SELECT fetched_at, body FROM sd_snapshot WHERE id = 1").get() as { fetched_at: number; body: string } | undefined;
+  const parsed = row && getSetting("sd_token_mark") === TOKEN_MARK ? parseSnapshot(JSON.parse(row.body)) : null;
+  return (store.ninetalkSnapshot = parsed && row ? { ...parsed, fetchedAt: row.fetched_at } : null);
+}
+/** Why the last try to load the students failed, or "". */
+export const loadProblem = () => store.ninetalkProblem ?? "";
+
+/** Why these students must not be used for sending without a person, or "". */
+export function snapshotProblem(snapshot: StoredSnapshot): string {
+  if (Math.abs(snapshot.now - snapshot.fetchedAt) > MAX_CLOCK_SKEW_MS) return "이 PC의 시계가 맞지 않습니다";
+  if (new Date().getTimezoneOffset() !== -540) return "이 PC의 시간대가 한국이 아닙니다";
+  if (Date.now() - snapshot.syncedAt > STALE_MS) return "학생 정보가 한 시간 넘게 새로 들어오지 않았습니다. 오피스 관리자에게 알려 주세요";
+  return "";
+}
+
+/**
+ * Another office (a test one) or another staff member: what was tied to the previous one must not be used for this one.
+ * Links too: they say which friend in the previous person's KakaoTalk a student is.
+ */
+function changeOwner(snapshot: Snapshot) {
+  const owner = `${OFFICE_ORIGIN} ${snapshot.managerId}`;
+  const before = getSetting("sd_owner");
+  if (before === owner) return;
+  transaction(() => {
+    if (before && db.prepare("SELECT 1 FROM auto_rules WHERE enabled_at IS NOT NULL").get()) {
+      setSetting("auto_off_reason", "담당자 연결이 바뀌어 자동발송을 모두 껐습니다. 문구와 받는 학생을 확인하고 다시 켜 주세요");
+    }
+    // Runs too: an approved one would go out even with the notice off, and one already sent today would hide this
+    // person's own. Who got what stays in auto_sends. The name and number in the texts are the previous person's.
+    db.exec("UPDATE auto_rules SET enabled_at = NULL; DELETE FROM auto_runs; DELETE FROM student_links; DELETE FROM settings WHERE key IN ('sender_name', 'sender_phone')");
+    // Not sent yet, so for the previous person's friends: the same name may be somebody else in this KakaoTalk.
+    if (before) db.exec("UPDATE send_jobs SET status = 'canceled' WHERE status = 'queued'");
+    // Student numbers of another site mean other people.
+    if (before?.split(" ")[0] !== OFFICE_ORIGIN) db.exec("DELETE FROM student_auto_off; DELETE FROM student_all_care; DELETE FROM auto_sends");
+    setSetting("sd_owner", owner);
+  });
+}
+
+/** Asks the office again; callers at the same time share one request. */
+export function refreshSnapshot(): Promise<StoredSnapshot> {
+  return (store.ninetalkLoading ??= (async () => {
+    try {
+      const { snapshot, body } = await fetchStudents();
+      changeOwner(snapshot);
+      const fetchedAt = Date.now();
+      db.prepare(
+        "INSERT INTO sd_snapshot (id, fetched_at, body) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET fetched_at = excluded.fetched_at, body = excluded.body",
+      ).run(fetchedAt, body);
+      setSetting("sd_token_mark", TOKEN_MARK);
+      store.ninetalkProblem = "";
+      return (store.ninetalkSnapshot = { ...snapshot, fetchedAt });
+    } catch (error) {
+      store.ninetalkProblem = error instanceof OfficeError ? error.message : "학생 정보를 불러오지 못했습니다.";
+      if (error instanceof OfficeError && error.kind === "none") {
+        db.exec("DELETE FROM sd_snapshot");
+        store.ninetalkSnapshot = null;
+      }
+      throw error;
+    }
+  })().finally(() => {
+    store.ninetalkLoading = null;
+  }));
+}
+
+/** student id -> KakaoTalk friend name */
+export const studentLinks = () =>
+  new Map((db.prepare("SELECT student_id, kakao_name FROM student_links").all() as { student_id: number; kakao_name: string }[]).map((row) => [row.student_id, row.kakao_name]));
+export const allCareStudents = () =>
+  new Set((db.prepare("SELECT student_id FROM student_all_care").all() as { student_id: number }[]).map((row) => row.student_id));
+export const autoOffStudents = () =>
+  new Set((db.prepare("SELECT student_id FROM student_auto_off").all() as { student_id: number }[]).map((row) => row.student_id));

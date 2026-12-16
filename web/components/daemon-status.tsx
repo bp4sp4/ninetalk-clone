@@ -30,7 +30,7 @@ export function DaemonStatus() {
   }, []);
 
   const ready = state.kind === "online" && state.status === "Ready";
-  const dot = state.kind === "checking" ? "bg-muted" : state.kind === "offline" ? "bg-danger" : ready ? "bg-emerald-500" : "bg-amber-500";
+  const dot = state.kind === "checking" ? "bg-muted" : state.kind === "offline" ? "bg-danger" : ready ? "bg-[#03b26c]" : "bg-[#ffa927]";
   const text =
     state.kind === "checking"
       ? "PC 프로그램 확인 중"
@@ -39,7 +39,7 @@ export function DaemonStatus() {
         : `PC 프로그램 ${DAEMON_STATE_LABELS[state.status] ?? state.status}`;
 
   return (
-    <div className="flex items-center gap-2 rounded-lg bg-black/[0.03] px-3 py-2 text-xs text-muted" title={DAEMON_URL}>
+    <div className="flex items-center gap-2 rounded-2xl bg-fill px-3.5 py-3 text-xs text-muted" title={DAEMON_URL}>
       <span className={`h-2 w-2 shrink-0 rounded-full ${dot}`} aria-hidden />
       <span>{text}</span>
       {state.kind === "online" && state.version && <span className="ml-auto">v{state.version}</span>}

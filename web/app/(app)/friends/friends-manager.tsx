@@ -93,7 +93,7 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
 
       <section className="card p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex rounded-lg bg-black/[0.04] p-1 text-sm">
+          <div className="flex rounded-xl bg-fill p-1 text-sm">
             {(["single", "bulk"] as const).map((value) => (
               <button
                 key={value}
@@ -201,12 +201,12 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
           </select>
           <span className="ml-auto text-sm text-muted">
             {filtered.length} / {friends.length}명
-            {duplicateNames > 0 && <span className="ml-2 text-amber-700">동명이인 {duplicateNames}명</span>}
+            {duplicateNames > 0 && <span className="ml-2 text-warn">동명이인 {duplicateNames}명</span>}
           </span>
         </div>
 
         {selectedIds.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 border-b border-border bg-black/[0.02] px-4 py-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2 border-b border-border bg-fill px-4 py-3 text-sm">
             <span className="font-medium">{selectedIds.length}명 선택</span>
             <button type="button" className="btn" disabled={pending} onClick={() => run(() => setFriendsSenderType(selectedIds, "Honorific"))}>
               존댓말로
@@ -264,7 +264,7 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
               </thead>
               <tbody>
                 {filtered.slice(0, visible).map((friend) => (
-                  <tr key={friend.id} className="border-b border-border/60 last:border-0 hover:bg-black/[0.015]">
+                  <tr key={friend.id} className="border-b border-border/60 last:border-0 hover:bg-fill">
                     <td className="px-4 py-2">
                       <input
                         type="checkbox"
@@ -318,7 +318,7 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
                           run(() => updateFriend(friend.id, { senderType: friend.senderType === "Honorific" ? "TalkDown" : "Honorific" }))
                         }
                         className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                          friend.senderType === "Honorific" ? "bg-blue-50 text-blue-700" : "bg-orange-50 text-orange-700"
+                          friend.senderType === "Honorific" ? "bg-accent-soft text-accent" : "bg-warn-soft text-warn"
                         }`}
                         title="눌러서 말투 바꾸기"
                       >
@@ -328,7 +328,7 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
                     <td className="px-2 py-2">
                       <div className="flex flex-wrap gap-1">
                         {friend.groupIds.map((groupId) => (
-                          <span key={groupId} className="rounded bg-black/[0.05] px-1.5 py-0.5 text-xs">
+                          <span key={groupId} className="rounded bg-fill px-1.5 py-0.5 text-xs">
                             {groupNames.get(groupId)}
                           </span>
                         ))}

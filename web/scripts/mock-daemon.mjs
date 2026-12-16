@@ -39,9 +39,14 @@ function finishSync(extra = {}) {
 
 // Sending (DAEMON_API.md "발송"): one recipient per tick. A job with images is refused like an old PC
 // program without image support (the Mac and Windows PC programs now send images). Every 7th recipient fails as not_found, to exercise failures.
+// MOCK_DAEMON_FILES=1: takes photos and files, like the current PC programs. GET /mock/jobs lists what was received.
+const TAKES_FILES = process.env.MOCK_DAEMON_FILES === "1";
+const received = [];
 let sendJob = { job_id: null, state: "done", results: [], timer: null, stopRequested: false };
 
-function startSendJob({ job_id, recipients, interval_ms, split_send_count, send_mode }) {
+function startSendJob({ job_id, recipients, interval_ms, split_send_count, send_mode, images = [], files = [], image_first }) {
+  const attachments = { images: images.map((file) => file.name), files: files.map((file) => file.name), image_first };
+  received.push({ job_id, recipients: recipients.map(({ name, text }) => ({ name, text })), ...attachments });
   sendJob = { job_id, state: "running", results: [], timer: null, stopRequested: false };
   state.status = "SendMessage";
   console.log(`send job ${job_id}: ${recipients.length} recipients, ${interval_ms}ms, ${send_mode} every ${split_send_count}`);
@@ -114,6 +119,8 @@ createServer(async (req, res) => {
       return send(res, origin, 200, {
         status: state.status,
         version: "0.0.0-mock",
+        images: TAKES_FILES,
+        files: TAKES_FILES,
         current_sync_cnt: state.syncCount,
         current_sent_order: state.status === "SendMessage" ? sendJob.results.length : undefined,
         last_error: state.status === "GetKaoFriends" ? null : state.lastError,
@@ -122,8 +129,8 @@ createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/send") {
       const body = await readJson(req);
       if (!Array.isArray(body.recipients) || body.recipients.length === 0) return send(res, origin, 400, { ok: false, error: "recipients required" });
-      if (Array.isArray(body.images) && body.images.length > 0) return send(res, origin, 400, { ok: false, error: "images_not_supported" });
-      if (Array.isArray(body.files) && body.files.length > 0) return send(res, origin, 400, { ok: false, error: "files_not_supported" });
+      if (!TAKES_FILES && Array.isArray(body.images) && body.images.length > 0) return send(res, origin, 400, { ok: false, error: "images_not_supported" });
+      if (!TAKES_FILES && Array.isArray(body.files) && body.files.length > 0) return send(res, origin, 400, { ok: false, error: "files_not_supported" });
       if (state.status !== "Ready") return send(res, origin, 409, { ok: false, status: state.status });
       startSendJob(body);
       return send(res, origin, 202, { ok: true });
@@ -131,6 +138,7 @@ createServer(async (req, res) => {
     if (req.method === "GET" && pathname === "/send/result") {
       return send(res, origin, 200, { job_id: sendJob.job_id, state: sendJob.state, results: sendJob.results });
     }
+    if (req.method === "GET" && pathname === "/mock/jobs") return send(res, origin, 200, received);
     if (req.method === "POST" && pathname === "/send/stop") {
       sendJob.stopRequested = true;
       return send(res, origin, 202, { ok: true });

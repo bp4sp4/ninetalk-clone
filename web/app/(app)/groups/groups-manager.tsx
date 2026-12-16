@@ -78,8 +78,8 @@ export function GroupsManager({ groups, friends }: { groups: Group[]; friends: F
               {groups.map((item, index) => (
                 <li key={item.id}>
                   <div
-                    className={`group flex items-center gap-2 rounded-lg px-3 py-2 text-sm ${
-                      item.id === group?.id ? "bg-foreground text-white" : "hover:bg-black/[0.04]"
+                    className={`group flex items-center gap-2 rounded-xl px-3 py-2 text-sm ${
+                      item.id === group?.id ? "bg-foreground text-white" : "hover:bg-fill"
                     }`}
                   >
                     <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => select(item.id)}>
@@ -161,7 +161,7 @@ export function GroupsManager({ groups, friends }: { groups: Group[]; friends: F
                   <h3 className="text-sm font-bold">그룹 멤버</h3>
                   <input className="input max-w-40 py-1" placeholder="검색" value={memberQuery} onChange={(event) => setMemberQuery(event.target.value)} />
                 </div>
-                <ul className="max-h-[28rem] divide-y divide-border/60 overflow-y-auto rounded-lg border border-border">
+                <ul className="max-h-[28rem] divide-y divide-border/60 overflow-y-auto rounded-xl border border-border">
                   {shownMembers.length === 0 && <li className="p-6 text-center text-sm text-muted">멤버가 없습니다.</li>}
                   {shownMembers.map((friend) => (
                     <li key={friend.id} className="flex items-center justify-between px-3 py-2 text-sm">
@@ -187,7 +187,7 @@ export function GroupsManager({ groups, friends }: { groups: Group[]; friends: F
                   <h3 className="text-sm font-bold">친구 추가</h3>
                   <input className="input max-w-40 py-1" placeholder="검색" value={candidateQuery} onChange={(event) => setCandidateQuery(event.target.value)} />
                 </div>
-                <ul className="max-h-[24rem] divide-y divide-border/60 overflow-y-auto rounded-lg border border-border">
+                <ul className="max-h-[24rem] divide-y divide-border/60 overflow-y-auto rounded-xl border border-border">
                   {candidates.length === 0 && (
                     <li className="p-6 text-center text-sm text-muted">
                       {friends.length === 0 ? "친구 관리에서 친구를 먼저 등록하세요." : "추가할 친구가 없습니다."}
@@ -195,7 +195,7 @@ export function GroupsManager({ groups, friends }: { groups: Group[]; friends: F
                   )}
                   {candidates.slice(0, 300).map((friend) => (
                     <li key={friend.id}>
-                      <label className="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm hover:bg-black/[0.02]">
+                      <label className="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm hover:bg-fill">
                         <input type="checkbox" checked={picked.has(friend.id)} onChange={() => togglePicked(friend.id)} />
                         {friend.name}
                       </label>

@@ -17,11 +17,7 @@ export const requireUser = cache(async (): Promise<User> => {
   if (localMode()) {
     // Keep the render dynamic exactly like the cookie path does.
     await connection();
-    const existing = db.prepare("SELECT id FROM users WHERE kakao_id = ?").get(LOCAL_USER_KAKAO_ID) as
-      | { id: number }
-      | undefined;
-    const id = existing?.id ?? upsertUser(LOCAL_USER_KAKAO_ID, "사용자", null);
-    return { id, nickname: "사용자", profileImage: null };
+    return { id: upsertLocalUser(), nickname: "사용자", profileImage: null };
   }
 
   const userId = await getSessionUserId();
@@ -34,6 +30,12 @@ export const requireUser = cache(async (): Promise<User> => {
 
   return { id: row.id, nickname: row.nickname, profileImage: row.profile_image };
 });
+
+/** The desktop app's only user; also for code that runs without a request (lib/auto/runner.ts). */
+export function upsertLocalUser(): number {
+  const existing = db.prepare("SELECT id FROM users WHERE kakao_id = ?").get(LOCAL_USER_KAKAO_ID) as { id: number } | undefined;
+  return existing?.id ?? upsertUser(LOCAL_USER_KAKAO_ID, "사용자", null);
+}
 
 export function upsertUser(kakaoId: string, nickname: string, profileImage: string | null): number {
   const row = db

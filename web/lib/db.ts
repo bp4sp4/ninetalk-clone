@@ -77,9 +77,77 @@ CREATE TABLE IF NOT EXISTS send_job_files (
   size      INTEGER NOT NULL,
   path      TEXT NOT NULL
 );
+
+-- Students (from the office) and automatic notices (lib/students.ts, lib/auto).
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+-- The office's last answer; replaced as a whole.
+CREATE TABLE IF NOT EXISTS sd_snapshot (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  fetched_at INTEGER NOT NULL,
+  body       TEXT NOT NULL
+);
+
+-- Which KakaoTalk friend a student is. Only rows here can be sent to.
+CREATE TABLE IF NOT EXISTS student_links (
+  student_id INTEGER PRIMARY KEY,
+  kakao_name TEXT NOT NULL UNIQUE,
+  linked_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS student_auto_off (
+  student_id INTEGER PRIMARY KEY
+);
+-- 올케어반 students, marked by the staff: neither the SD site nor the office says who they are.
+CREATE TABLE IF NOT EXISTS student_all_care (
+  student_id INTEGER PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS auto_rules (
+  kind        TEXT PRIMARY KEY,
+  enabled_at  INTEGER,
+  send_time   TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  image_first INTEGER NOT NULL DEFAULT 0,
+  dates       TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS auto_rule_files (
+  id        INTEGER PRIMARY KEY,
+  kind      TEXT NOT NULL REFERENCES auto_rules(kind) ON DELETE CASCADE,
+  file_name TEXT NOT NULL,
+  mime      TEXT NOT NULL,
+  size      INTEGER NOT NULL,
+  path      TEXT NOT NULL
+);
+
+-- One row per rule and day. approved: a person pressed "보내기" for it.
+CREATE TABLE IF NOT EXISTS auto_runs (
+  id         INTEGER PRIMARY KEY,
+  kind       TEXT NOT NULL,
+  run_date   TEXT NOT NULL,
+  status     TEXT NOT NULL CHECK (status IN ('planned', 'sending', 'done', 'empty', 'held', 'missed', 'canceled', 'failed')),
+  send_at    INTEGER,
+  approved   INTEGER NOT NULL DEFAULT 0,
+  people     INTEGER NOT NULL DEFAULT 0,
+  note       TEXT NOT NULL DEFAULT '',
+  job_id     INTEGER REFERENCES send_jobs(id) ON DELETE SET NULL,
+  UNIQUE (kind, run_date)
+);
+
+-- Written before a message goes out: the same notice never goes to a student twice. Removed again only for a
+-- recipient who certainly did not get it.
+CREATE TABLE IF NOT EXISTS auto_sends (
+  notice_key   TEXT NOT NULL,
+  student_id   INTEGER NOT NULL,
+  job_id       INTEGER NOT NULL,
+  recipient_id INTEGER NOT NULL,
+  PRIMARY KEY (notice_key, student_id)
+);
 `;
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const globalForDb = globalThis as unknown as { ninetalkDb?: DatabaseSync; ninetalkSchema?: number };
 
@@ -133,4 +201,12 @@ export function transaction<T>(fn: () => T): T {
     db.exec("ROLLBACK");
     throw error;
   }
+}
+
+export const getSetting = (key: string): string | null =>
+  (db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined)?.value ?? null;
+
+export function setSetting(key: string, value: string | null) {
+  if (value === null) db.prepare("DELETE FROM settings WHERE key = ?").run(key);
+  else db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
 }

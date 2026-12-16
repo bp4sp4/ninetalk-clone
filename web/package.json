@@ -7,7 +7,9 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "mock-daemon": "node scripts/mock-daemon.mjs"
+    "mock-daemon": "node scripts/mock-daemon.mjs",
+    "mock-office": "node scripts/mock-office.mjs",
+    "test": "node --test tests/*.test.mts"
   },
   "dependencies": {
     "next": "16.4.2",

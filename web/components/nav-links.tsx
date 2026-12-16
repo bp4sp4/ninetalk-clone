@@ -4,11 +4,10 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 const LINKS = [
-  { href: "/dashboard", label: "홈", icon: "🏠" },
-  { href: "/friends", label: "친구 관리", icon: "👥" },
-  { href: "/groups", label: "그룹 관리", icon: "🗂️" },
-  { href: "/compose", label: "메시지 작성", icon: "✏️" },
-  { href: "/jobs", label: "발송 내역", icon: "📨" },
+  { href: "/students", label: "학생 카톡", icon: "M4 5h16v11H9l-5 4z" },
+  { href: "/auto", label: "자동발송", icon: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18" },
+  { href: "/jobs", label: "발송 내역", icon: "M5 4h14v16H5zM9 9h6M9 13h6" },
+  { href: "/friends", label: "카톡 친구", icon: "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21c0-4 3.6-6 8-6s8 2 8 6" },
 ] as const;
 
 export function NavLinks() {
@@ -21,11 +20,14 @@ export function NavLinks() {
           <Link
             key={link.href}
             href={link.href}
-            className={`flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition ${
-              active ? "bg-foreground text-white" : "text-foreground/80 hover:bg-black/[0.04]"
+            aria-current={active ? "page" : undefined}
+            className={`flex min-h-12 shrink-0 items-center gap-3 rounded-2xl px-3.5 text-[15px] transition ${
+              active ? "bg-accent-soft font-bold text-accent" : "font-medium text-body hover:bg-fill"
             }`}
           >
-            <span aria-hidden>{link.icon}</span>
+            <svg viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d={link.icon} />
+            </svg>
             {link.label}
           </Link>
         );

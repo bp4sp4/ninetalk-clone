@@ -2,8 +2,9 @@
 // shows it in a window. It also starts the PC program unless one is already running: ../daemon on
 // Windows, ../daemon-mac on Mac (NINETALK_MOCK_DAEMON=1 starts the mock daemon instead, for development).
 // Nothing starts until the office allows this PC (./license, 오피스 사용 허가 토큰).
-const { app, BrowserWindow, dialog, powerMonitor, session, shell, systemPreferences, utilityProcess } = require("electron");
+const { app, BrowserWindow, dialog, powerMonitor, powerSaveBlocker, session, shell, systemPreferences, utilityProcess } = require("electron");
 const { spawn } = require("node:child_process");
+const { randomBytes } = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
@@ -127,6 +128,35 @@ function waitForExit(onExit, timeoutMs) {
   });
 }
 
+/** Only this process may tell the web server to hold automatic sending; a new key at every start. */
+const CONTROL_KEY = randomBytes(24).toString("base64url");
+
+/** Stops (true) or resumes (false) automatic sending; undefined only asks. Resolves when no send is about to start. */
+async function autoControl(paused) {
+  try {
+    const res = await fetch(`${APP_ORIGIN}/api/auto/control`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-ninetalk-control": CONTROL_KEY },
+      body: JSON.stringify({ paused }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null; // the server is gone, so nothing can start a send
+  }
+}
+
+/** Automatic notices cannot go out while the PC sleeps: keep it awake as long as any notice is on. */
+let awake = null;
+async function updateAwake() {
+  const rulesOn = !quitting && (await autoControl())?.rulesOn === true;
+  if (rulesOn && awake === null) awake = powerSaveBlocker.start("prevent-app-suspension");
+  else if (!rulesOn && awake !== null) {
+    powerSaveBlocker.stop(awake);
+    awake = null;
+  }
+}
+
 function startWebServer() {
   const dataDir = path.join(app.getPath("userData"), "data");
   const child = utilityProcess.fork(path.join(WEB_DIR, "server.js"), [], {
@@ -139,6 +169,9 @@ function startWebServer() {
       HOSTNAME: HOST,
       NINETALK_LOCAL_MODE: "1",
       NINETALK_DATA_DIR: dataDir,
+      NINETALK_CONTROL_KEY: CONTROL_KEY,
+      ...license.officeEnv(), // the token's own students come from the office (web/lib/office.ts)
+      NINETALK_AUTO: "1", // automatic notices (web/lib/auto/runner.ts) run only in the app
       NODE_NO_WARNINGS: "1",
     }),
   });
@@ -379,7 +412,7 @@ function createWindow() {
       dialog.showErrorBox("한평생톡", "화면을 불러오지 못했습니다. 앱을 다시 실행해 주세요.");
       return;
     }
-    setTimeout(() => mainWindow?.loadURL(isAppUrl(url) ? url : `${APP_ORIGIN}/dashboard`), 1000);
+    setTimeout(() => mainWindow?.loadURL(isAppUrl(url) ? url : `${APP_ORIGIN}/students`), 1000);
   });
   mainWindow.webContents.on("did-finish-load", () => {
     retries = 0;
@@ -397,7 +430,7 @@ function createWindow() {
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
-  mainWindow.loadURL(`${APP_ORIGIN}/dashboard`);
+  mainWindow.loadURL(`${APP_ORIGIN}/students`);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -415,6 +448,8 @@ async function daemonJson(pathname, init) {
 let quitCheck = null;
 function confirmQuitWhileSending() {
   quitCheck ??= (async () => {
+    // First, so no announced notice starts while the question is open or right after the current send ends.
+    await autoControl(true);
     let status;
     try {
       status = (await daemonJson("/status")).status;
@@ -437,7 +472,10 @@ function confirmQuitWhileSending() {
       message: "메시지를 보내는 중입니다.",
       detail: "종료하면 지금 보내던 사람까지만 보내고 멈춘 뒤, 결과를 발송 내역에 기록하고 앱을 닫습니다.",
     });
-    if (response !== 0) return false;
+    if (response !== 0) {
+      if (!blockSends) await autoControl(false); // not while the office's lock is waiting for this answer
+      return false;
+    }
     await finishLastRecipient();
     return true;
   })().finally(() => {
@@ -474,6 +512,7 @@ async function finishLastRecipient() {
 async function lockWhileRunning(lockView) {
   if (locking) return;
   blockSends = true;
+  await autoControl(true);
   // A quit question may be open: let the user answer it first (quitting makes the lock moot). Not locking yet
   // meanwhile, or before-quit would hold the quit the user just agreed to. The send must not run on until the
   // user comes back to answer, so stop it after the recipient in progress now.
@@ -511,7 +550,7 @@ async function lockWhileRunning(lockView) {
     locking = false;
     await unlocked;
     if (quitting) return;
-    log("allowed again; starting");
+    log("allowed again; starting"); // a fresh web server, so automatic sending is on again too
     blockSends = false;
     if (await startServices()) {
       license.closeWindow();
@@ -616,6 +655,8 @@ async function main() {
   license.closeWindow();
   startLicenseChecks();
   powerMonitor.on("resume", () => license.checkSoon());
+  setInterval(updateAwake, 60_000);
+  updateAwake();
 }
 
 /** Starts the web server and PC program and opens the dashboard window. False when the app is quitting instead. */
@@ -640,7 +681,7 @@ async function startServices() {
   // hidden that long. The dashboard shows the PC program's state as it comes up.
   startDaemon(run).catch((error) => logError("starting the PC program failed:", error?.message ?? error));
 
-  if (!(await waitForServer(`${APP_ORIGIN}/dashboard`, 30000))) {
+  if (!(await waitForServer(`${APP_ORIGIN}/students`, 30000))) {
     logError("the web server did not start within 30 s");
     dialog.showErrorBox("한평생톡", "내부 서버가 30초 안에 시작되지 않았습니다.");
     app.quit();

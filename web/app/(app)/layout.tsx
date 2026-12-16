@@ -1,5 +1,6 @@
 import { connection } from "next/server";
 import { Suspense } from "react";
+import { AutoBanner } from "@/components/auto-banner";
 import { DaemonStatus } from "@/components/daemon-status";
 import { NavLinks } from "@/components/nav-links";
 import { requireUser } from "@/lib/auth";
@@ -38,9 +39,9 @@ async function LogoutButton() {
 export default function AppLayout({ children }: LayoutProps<"/">) {
   return (
     <div className="min-h-screen md:flex">
-      <aside className="border-b border-border bg-surface p-4 md:sticky md:top-0 md:flex md:h-screen md:w-60 md:shrink-0 md:flex-col md:gap-6 md:border-r md:border-b-0">
+      <aside className="bg-surface p-4 md:sticky md:top-0 md:flex md:h-screen md:w-52 md:shrink-0 md:flex-col md:gap-6">
         <div className="mb-3 flex items-center justify-between md:mb-0 md:block">
-          <p className="text-lg font-bold">💬 한평생톡</p>
+          <p className="px-3.5 text-xl font-bold md:pt-2">한평생톡</p>
         </div>
         <NavLinks />
         <div className="mt-3 space-y-3 md:mt-auto">
@@ -55,7 +56,10 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
           </div>
         </div>
       </aside>
-      <main className="min-w-0 flex-1 px-4 py-6 md:px-8">{children}</main>
+      <main className="min-w-0 flex-1 px-4 py-6 md:px-7">
+        <AutoBanner />
+        {children}
+      </main>
     </div>
   );
 }

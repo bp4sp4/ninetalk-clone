@@ -277,8 +277,8 @@ export function KakaoImport({ existingNames, groups }: { existingNames: string[]
           <div className="flex flex-wrap items-center gap-3 border-b border-border p-4 text-sm">
             <p>
               불러온 이름 <strong>{candidates.length}개</strong> · 새로운 친구 <strong>{newCount}명</strong>
-              {uncertainCount > 0 && <span className="text-amber-700"> · 확인 필요 {uncertainCount}명</span>}
-              {duplicateCount > 0 && <span className="text-amber-700"> · 동명이인 {duplicateCount}명</span>}
+              {uncertainCount > 0 && <span className="text-warn"> · 확인 필요 {uncertainCount}명</span>}
+              {duplicateCount > 0 && <span className="text-warn"> · 동명이인 {duplicateCount}명</span>}
             </p>
             <div className="ml-auto flex flex-wrap items-center gap-3">
               {uncertainCount > 0 && (
@@ -298,13 +298,13 @@ export function KakaoImport({ existingNames, groups }: { existingNames: string[]
           </div>
 
           {uncertainCount > 0 && (
-            <p className="border-b border-border bg-amber-50 px-4 py-2 text-xs text-amber-800">
+            <p className="border-b border-border bg-warn-soft px-4 py-2 text-xs text-warn">
               <strong>확인 필요</strong> 표시는 글자 판독이 엇갈린 이름이라 기본으로 선택하지 않았습니다. PC 카카오톡 친구 목록과 비교해 이름을 고친 뒤
               선택하세요(이름을 고치면 자동으로 선택됩니다). 한 글자라도 다르면 보낼 때 친구를 찾지 못하거나 다른 사람에게 갈 수 있습니다.
             </p>
           )}
           {duplicateCount > 0 && (
-            <p className="border-b border-border bg-amber-50 px-4 py-2 text-xs text-amber-800">
+            <p className="border-b border-border bg-warn-soft px-4 py-2 text-xs text-warn">
               동명이인은 이름으로 채팅방을 찾을 때 다른 사람에게 갈 수 있어 기본으로 선택하지 않았습니다. 카카오톡에서 이름을 다르게 바꾼 뒤 다시 불러오는 것을 권장합니다.
             </p>
           )}
@@ -412,7 +412,7 @@ function ReadSummaryBar({ summary }: { summary: ReadSummary }) {
       ? `PC 카카오톡 친구 ${total}명 중 ${read}명을 읽었습니다`
       : `PC 카카오톡에서 친구 ${read}명을 읽었습니다`;
   return (
-    <div className="border-b border-border bg-black/[0.02] px-4 py-3 text-sm">
+    <div className="border-b border-border bg-fill px-4 py-3 text-sm">
       <p className="font-medium">
         {head}
         {unreadable > 0 && <span className="text-danger">, {unreadable}명은 이름을 읽지 못했습니다</span>}.
@@ -455,11 +455,11 @@ function CandidateRow({
   const edited = item.name !== item.key;
   const needsCheck = item.uncertain && !edited;
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 text-sm hover:bg-black/[0.015]">
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 text-sm hover:bg-fill">
       <input type="checkbox" aria-label={`${item.name || item.key} 선택`} checked={checked} disabled={!item.name.trim()} onChange={(event) => onCheck(event.target.checked)} />
       <input
         className={`w-48 rounded-md border px-2 py-1 outline-none transition focus:border-foreground/40 focus:bg-surface focus:ring-2 focus:ring-foreground/10 ${
-          needsCheck ? "border-amber-300 bg-amber-50/70" : "border-transparent bg-transparent hover:border-border"
+          needsCheck ? "border-transparent bg-warn-soft" : "border-transparent bg-transparent hover:border-border"
         }`}
         aria-label={`${item.key} 이름 고치기`}
         value={item.name}
@@ -480,7 +480,7 @@ function CandidateRow({
       {sameNameCount > 1 && (
         <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-800">동명이인 {sameNameCount}</span>
       )}
-      {alreadyRegistered && <span className="rounded bg-black/[0.05] px-1.5 py-0.5 text-[11px] text-muted">등록됨</span>}
+      {alreadyRegistered && <span className="rounded bg-fill px-1.5 py-0.5 text-[11px] text-muted">등록됨</span>}
     </li>
   );
 }
