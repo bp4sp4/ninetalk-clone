@@ -1,8 +1,8 @@
-// The six automatic notices: who gets which one on a given day,
+// The seven automatic notices: who gets which one on a given day,
 // and how their text is filled in. Pure: no clock, database or network here.
 import type { Course } from "../sd/types";
 
-export const RULE_KINDS = ["start", "exam_before", "exam_absent", "attendance", "end", "admin"] as const;
+export const RULE_KINDS = ["start", "not_started", "exam_before", "exam_absent", "attendance", "end", "admin"] as const;
 export type RuleKind = (typeof RULE_KINDS)[number];
 export const isRuleKind = (value: unknown): value is RuleKind => RULE_KINDS.includes(value as RuleKind);
 
@@ -14,6 +14,14 @@ export const RULE_INFO: Record<RuleKind, { label: string; when: string; who: str
     defaultTime: "10:00",
     draft:
       "{이름}님, 안녕하세요. 한평생교육원입니다.\n오늘 {학기} 수업이 시작됩니다.\n\n과목: {과목}\n학습 기간: {학습기간}\n중간고사: {중간고사기간}\n기말고사: {기말고사기간}",
+  },
+  not_started: {
+    label: "진도 0% 안내",
+    when: "개강하고 7일째",
+    who: "그때까지 진도가 0%인 학생 (출석 미달 안내와 겹치면 한 통만 감)",
+    defaultTime: "10:00",
+    draft:
+      "{이름}님, 안녕하세요. 한평생교육원입니다.\n{개강일}에 개강했는데 아직 강의를 시작하지 않으셔서 안내드립니다.\n\n과목: {과목}\n{주차} 출석 인정 마감: {출석마감}\n\n마감 전에 들어 주시면 출석으로 인정됩니다.",
   },
   exam_before: {
     label: "시험 안내",
@@ -68,7 +76,7 @@ const EXAM_TOKENS: Token[] = ["{시험}", "{시험시작일}", "{시험시작}",
 export const tokensFor = (kind: RuleKind | null): Token[] =>
   kind === "exam_before" || kind === "exam_absent"
     ? [...BASE_TOKENS, ...EXAM_TOKENS]
-    : kind === "attendance"
+    : kind === "attendance" || kind === "not_started"
       ? [...BASE_TOKENS, "{주차}", "{출석마감}"]
       : kind === "admin"
         ? [...BASE_TOKENS, "{분기}", "{신청시작}", "{신청마감}", "{서류마감}"]
@@ -175,6 +183,14 @@ export function matchesOn(kind: RuleKind, course: Course, date: string, adminDat
       if (due === date) add(id, { exam, examStart, examEnd });
     }
   }
+  if (kind === "not_started" && course.progress === 0 && addDays(semester.start, 7) === date) {
+    // The key of that week's attendance notice: it is about the same missing lectures, so a student gets one of the two.
+    const week = course.weeks.filter((item) => !item.exam && item.start <= date && date <= item.end).sort((a, b) => a.end.localeCompare(b.end))[0];
+    // Attended although the progress says 0%: not "nothing done", and the next week's notice would lose its key.
+    if (week?.attended) return found;
+    if (week) found.push({ key: `attendance:${semester.id}:week${week.num}`, course, extra: { week: week.num, weekEnd: week.end } });
+    else add("start");
+  }
   if (kind === "attendance") {
     for (const week of course.weeks) {
       if (!week.exam && !week.attended && addDays(week.start, 7) === date && date <= week.end) add(`week${week.num}`, { week: week.num, weekEnd: week.end });
@@ -182,6 +198,18 @@ export function matchesOn(kind: RuleKind, course: Course, date: string, adminDat
   }
   return found;
 }
+
+/**
+ * A week after the start, 진도 0% and 출석 미달 are about the same week. A student gets one of the two, and it names all
+ * the courses: 진도 0% when nothing at all was done in that semester, 출석 미달 when only some courses are untouched.
+ * The students (as targetsOn's) of one of the two notices that the other one takes.
+ */
+export function takenByOther(kind: "not_started" | "attendance", courses: readonly Course[], date: string): Set<string> {
+  const other = kind === "attendance" ? "not_started" : "attendance";
+  const begun = new Set(courses.filter((course) => isActive(course) && course.progress !== 0).map(studentSemester));
+  return new Set(courses.filter((course) => matchesOn(other, course, date).length > 0 && begun.has(studentSemester(course)) === (other === "attendance")).map(studentSemester));
+}
+export const studentSemester = (course: Course) => `${course.studentId}:${course.semester.id}`;
 
 export type Target = { studentId: number; loginId: string; name: string; keys: string[]; matches: Match[] };
 
@@ -191,7 +219,7 @@ export type Target = { studentId: number; loginId: string; name: string; keys: s
  */
 export function targetsOn(kind: RuleKind, courses: readonly Course[], date: string, adminDates: readonly string[] = []): Target[] {
   const targets = new Map<string, Target>();
-  const perSemester = kind === "exam_before" || kind === "exam_absent" || kind === "attendance";
+  const perSemester = kind === "exam_before" || kind === "exam_absent" || kind === "attendance" || kind === "not_started";
   for (const course of courses) {
     const id = perSemester ? `${course.studentId}:${course.semester.id}` : String(course.studentId);
     for (const match of matchesOn(kind, course, date, adminDates)) {

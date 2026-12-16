@@ -9,9 +9,11 @@ import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
 import { CARE_END, CARE_START, careBroken, dayWordProblem, fillTemplate, forStudent, manualMatches, TOKENS, tokenValues, unknownTokens } from "@/lib/auto/rules";
 import type { Course } from "@/lib/sd/types";
-import { createStudentJob, linkStudents, reloadStudents, setAllCare, setAutoOff } from "@/lib/student-actions";
+import type { Wish } from "@/lib/office";
+import { createStudentJob, draftText, linkStudents, reloadStudents, setAllCare, setAutoOff } from "@/lib/student-actions";
+import { FIRST_TEXT, type Group, type Reason } from "@/lib/today";
 
-export type Student = { id: number; loginId: string; name: string; kakaoName: string | null; autoOff: boolean; allCare: boolean; courses: Course[] };
+export type Student = { id: number; loginId: string; name: string; kakaoName: string | null; autoOff: boolean; allCare: boolean; /** Why not to write today without a look, e.g. "오늘 보냄". */ busy: string | null; courses: Course[] };
 
 const CONDITIONS = {
   all: { label: "전체", test: () => true },
@@ -24,8 +26,19 @@ type Condition = keyof typeof CONDITIONS;
 
 const DEFAULT_TEXT = "{이름}님, 안녕하세요. 한평생교육원입니다.\n";
 
+const REASON_STYLE: Record<Reason, string> = {
+  due: "bg-danger-soft text-danger",
+  exam: "bg-danger-soft text-danger",
+  not_started: "bg-warn-soft text-warn",
+  missed: "bg-warn-soft text-warn",
+  start: "bg-accent-soft text-accent",
+};
+const WISH_LABELS: Partial<Record<Wish, string>> = { shorter: "더 짧게", softer: "더 부드럽게", again: "다시 쓰기" };
+
 export function StudentsView({
   students,
+  groups,
+  stale,
   friendNames,
   templates,
   common,
@@ -35,6 +48,10 @@ export function StudentsView({
   today,
 }: {
   students: Student[];
+  /** Who needs a message today, by reason. */
+  groups: Group[];
+  /** The list is too old for automatic sending. */
+  stale: boolean;
   friendNames: string[];
   templates: { label: string; text: string }[];
   /** Token values that are the same for everybody. */
@@ -44,7 +61,9 @@ export function StudentsView({
   problem: string;
   today: string;
 }) {
-  const { pending, notice, setNotice, run } = useAction();
+  const { pending: saving, notice, setNotice, run } = useAction();
+  const ai = useAction(); // its message stands next to its buttons, far below the page's own
+  const pending = saving || ai.pending;
   const router = useRouter();
   const { ask, sheet } = useConfirm();
 
@@ -67,7 +86,17 @@ export function StudentsView({
   const [writing, setWriting] = useState<number | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [imageFirst, setImageFirst] = useState(false);
+  /** The reason whose students are shown; null: everybody. */
+  const [reason, setReason] = useState<Reason | null>(null);
+  /** The text the AI wrote last and the one it replaced. */
+  const [written, setWritten] = useState<{ text: string; before: string } | null>(null);
+  /** Every text the AI wrote for the open card: none of them stays when it closes. */
+  const [aiTexts, setAiTexts] = useState<string[]>([]);
   const textRef = useRef<HTMLTextAreaElement>(null);
+
+  // A reason that is gone (the day is over, everybody has attended): nobody, not everybody.
+  const group = useMemo(() => (reason ? (groups.find((item) => item.reason === reason) ?? { reason, title: "이제 챙길 학생이 없어요", hint: "", students: [] }) : null), [groups, reason]);
+  const notes = useMemo(() => group && new Map(group.students.map((student) => [student.id, student.courses])), [group]);
 
   const semesters = useMemo(
     () => [...new Map(students.flatMap((student) => student.courses.map((course) => [course.semester.id, course.semester.name] as const)))],
@@ -85,11 +114,11 @@ export function StudentsView({
       students.map((student) => [
         student.id,
         student.courses.filter(
-          (course) => (!semester || String(course.semester.id) === semester) && (!lecture || course.lecture === lecture) && test(course),
+          (course) => (!semester || String(course.semester.id) === semester) && (!lecture || course.lecture === lecture) && test(course) && (!notes || notes.get(student.id)?.[course.id] !== undefined),
         ),
       ]),
     );
-  }, [students, semester, lecture, condition]);
+  }, [students, semester, lecture, condition, notes]);
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return students.filter(
@@ -105,6 +134,11 @@ export function StudentsView({
     return fillTemplate(forStudent(template, student.allCare), tokenValues(student.name, matchesOf(student), common));
   };
   const matchesOf = (student: Student) => manualMatches(forStudent(template, student.allCare), coursesOf.get(student.id)!, today);
+  /** The card lists these courses, but a text with a week or an exam is about one date (manualMatches). */
+  const leftOut = (student: Student) => {
+    const used = new Set(matchesOf(student).map(({ course }) => course.id));
+    return group ? coursesOf.get(student.id)!.filter((course) => !used.has(course.id)).map((course) => course.lecture) : [];
+  };
   const drafts = receivers.map((student) => ({ student, ...textOf(student) }));
   const unknown = unknownTokens(template, TOKENS);
   const missing = drafts.filter((draft) => draft.missing.length > 0);
@@ -131,10 +165,12 @@ export function StudentsView({
   const allSelected = selectable.length > 0 && selectable.every((student) => selected.has(student.id));
 
   const changeTemplate = async (text: string) => {
+    if (ai.pending) return false; // the AI's text is about to take its place
     const count = Object.keys(edited).length;
-    if (count > 0 && !(await ask({ title: "문구를 바꿀까요?", body: `${count}명에게 따로 고쳐 쓴 문구는 사라집니다.`, yes: "바꾸기" }))) return;
+    if (count > 0 && !(await ask({ title: "문구를 바꿀까요?", body: `${count}명에게 따로 고쳐 쓴 문구는 사라집니다.`, yes: "바꾸기" }))) return false;
     setEdited({});
     setTemplate(text);
+    return true;
   };
   /** A text changed by hand does not follow the mark: kept, it could tell the wrong person to skip the assignments. */
   const markAllCare = async (ids: number[], on: boolean) => {
@@ -144,6 +180,47 @@ export function StudentsView({
       () => setAllCare(ids, on),
       () => setEdited((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !own.includes(Number(id))))),
     );
+  };
+  const closeGroup = () => {
+    setReason(null);
+    setWritten(null);
+    ai.setNotice(null);
+    // Written for those students; one changed by hand stays.
+    if (aiTexts.includes(template) || Object.values(FIRST_TEXT).includes(template)) setTemplate(DEFAULT_TEXT);
+    setSelected(new Set());
+  };
+  /** Shows a reason's students with everybody checked who can get a message and gets or got none today. */
+  const openGroup = async (next: Group) => {
+    if (next.reason === reason) return closeGroup();
+    const known = [DEFAULT_TEXT, "", ...aiTexts, ...Object.values(FIRST_TEXT), ...templates.map((item) => item.text)].includes(template);
+    if ((!known || Object.keys(edited).length > 0) && !(await ask({ title: "문구를 바꿀까요?", body: "쓰고 있던 문구가 사라지고, 이 학생들에게 맞는 문구로 바뀝니다.", yes: "바꾸기" }))) return;
+    const ids = new Set(next.students.map((student) => student.id));
+    setQuery("");
+    setSemester("");
+    setLecture("");
+    setCondition("all");
+    setReason(next.reason);
+    setSelected(new Set(students.filter((student) => ids.has(student.id) && student.kakaoName && !student.busy).map((student) => student.id)));
+    setEdited({});
+    setWritten(null);
+    ai.setNotice(null);
+    setTemplate(FIRST_TEXT[next.reason]);
+  };
+  const draft = async (wish: Wish) => {
+    if (!reason) return;
+    const count = Object.keys(edited).length;
+    if (count > 0 && !(await ask({ title: "문구를 바꿀까요?", body: `${count}명에게 따로 고쳐 쓴 문구는 사라집니다.`, yes: "바꾸기" }))) return;
+    ai.setNotice(null);
+    ai.run(async () => {
+      const result = await draftText(reason, wish, template);
+      if (result.ok) {
+        setEdited({});
+        setWritten({ text: result.text, before: template });
+        setAiTexts((texts) => [...texts, result.text]);
+        setTemplate(result.text);
+      }
+      return result;
+    });
   };
   const insertToken = (token: string) => {
     const el = textRef.current;
@@ -173,7 +250,7 @@ export function StudentsView({
       () => createStudentJob(form),
       (result) => {
         // This page stays alive in the background: left selected, the same people could be messaged again by mistake.
-        setSelected(new Set());
+        closeGroup();
         setEdited({});
         setFiles([]);
         router.push(`/jobs?send=${result.id}`);
@@ -212,8 +289,46 @@ export function StudentsView({
       <NoticeBar notice={notice} onClose={() => setNotice(null)} />
       {listProblem && <p className="mb-4 rounded-2xl bg-danger-soft px-5 py-4 text-[15px] text-danger">{listProblem}. 그동안 자동발송은 멈춥니다.</p>}
 
+      <section className="mb-4" aria-label="오늘 챙길 학생">
+        <h2 className="mb-2.5 text-lg font-bold">오늘 챙길 학생</h2>
+        {stale && <p className="mb-2.5 text-sm text-warn">학생 정보가 오래되어 지금과 다를 수 있어요. 보내기 전에 새로고침해 주세요.</p>}
+        {groups.length === 0 ? (
+          <p className="card px-5 py-4 text-[15px] text-muted">오늘은 따로 챙길 학생이 없어요.</p>
+        ) : (
+          <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {groups.map((item) => (
+              <li key={item.reason}>
+                <button
+                  type="button"
+                  className="card flex h-full w-full items-center gap-3 p-4 text-left transition hover:bg-fill aria-pressed:outline-2 aria-pressed:outline-accent disabled:opacity-60"
+                  aria-pressed={reason === item.reason}
+                  disabled={pending}
+                  onClick={() => openGroup(item)}
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-base font-bold">{item.title}</span>
+                    <span className="mt-0.5 block text-sm text-muted">{item.hint}</span>
+                  </span>
+                  <span className={`tag text-sm font-bold ${REASON_STYLE[item.reason]}`}>{item.students.length}명</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <section className="card p-5" aria-label="학생 고르기">
+          {group && (
+            <div className="mb-3 flex items-center gap-2">
+              <p className="mr-auto text-[17px] font-bold">
+                {group.title} <span className="text-accent">{group.students.length}명</span>
+              </p>
+              <button type="button" className="btn px-3 py-1.5 text-sm" disabled={pending} onClick={closeGroup}>
+                모든 학생 보기
+              </button>
+            </div>
+          )}
           <input className="input" type="search" placeholder="이름이나 아이디로 찾기" aria-label="학생 찾기" value={query} onChange={(event) => setQuery(event.target.value)} />
           <div className="mt-2 grid grid-cols-2 gap-2">
             <select
@@ -307,6 +422,7 @@ export function StudentsView({
                       <span className="min-w-0">
                         <span className="block text-base font-bold">
                           {student.name} <span className="text-sm font-normal text-muted">{student.loginId}</span>
+                          {student.busy && <span className="tag ml-1.5 bg-fill-strong text-body">{student.busy}</span>}
                         </span>
                         {coursesOf.get(student.id)!.map((course) => (
                           <span key={course.id} className="mt-0.5 block text-sm text-body">
@@ -315,6 +431,7 @@ export function StudentsView({
                               {" "}
                               · {course.statusName} · 중간 {course.midTaken ? "응시" : "미응시"} · 기말 {course.finalTaken ? "응시" : "미응시"}
                             </span>
+                            {notes?.get(student.id)?.[course.id] && <strong className="font-medium text-accent"> · {notes.get(student.id)![course.id]}</strong>}
                           </span>
                         ))}
                       </span>
@@ -387,14 +504,48 @@ export function StudentsView({
           <p className="mb-2 text-[15px] font-bold">문구 불러오기</p>
           <div className="mb-3 flex flex-wrap gap-1.5">
             {templates.map((item) => (
-              <button key={item.label} type="button" className="chip" onClick={() => changeTemplate(item.text)}>
+              <button key={item.label} type="button" className="chip" onClick={async () => (await changeTemplate(item.text)) && setWritten(null)}>
                 {item.label}
               </button>
             ))}
           </div>
+          {group && (
+            <div className="mb-3 rounded-2xl bg-accent-soft p-3.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {written ? (
+                  Object.entries(WISH_LABELS).map(([wish, label]) => (
+                    <button key={wish} type="button" className="btn bg-surface" disabled={pending} onClick={() => draft(wish as Wish)}>
+                      {label}
+                    </button>
+                  ))
+                ) : (
+                  <button type="button" className="btn btn-primary" disabled={pending} onClick={() => draft("new")}>
+                    AI로 문구 쓰기
+                  </button>
+                )}
+                {written && !ai.pending && (
+                  <button
+                    type="button"
+                    className="ml-auto text-sm text-muted underline-offset-2 hover:underline"
+                    disabled={pending}
+                    onClick={async () => {
+                      if (template !== written.text && !(await ask({ title: "이전 문구로 돌아갈까요?", body: "AI 문구에서 직접 고친 내용은 사라집니다.", yes: "돌아가기" }))) return;
+                      if (await changeTemplate(written.before)) setWritten(null);
+                    }}
+                  >
+                    이전 문구로
+                  </button>
+                )}
+              </div>
+              <p className={`mt-2 text-sm ${ai.notice ? "text-danger" : "text-body"}`} role="status">
+                {ai.notice ? ai.notice.text : ai.pending ? "AI가 쓰고 있어요. 보통 10초 안에 끝나요." : "AI는 학생 이름이나 번호를 받지 않아요. 이름과 과목은 이 PC에서 채워요. 보내기 전에 꼭 읽어 주세요."}
+              </p>
+            </div>
+          )}
           <textarea
             ref={textRef}
-            className="input min-h-32 leading-relaxed"
+            readOnly={ai.pending}
+            className="input min-h-52 leading-relaxed"
             aria-label="문구"
             maxLength={3000}
             value={template}
@@ -444,7 +595,8 @@ export function StudentsView({
                     </>
                   )}
                 </p>
-                {writing === student.id ? (
+                {leftOut(student).length > 0 && <p className="mb-1 text-xs text-danger">날짜가 달라 이 문구에 없는 과목: {leftOut(student).join(", ")}</p>}
+                {writing === student.id && !ai.pending ? (
                   <textarea
                     className="min-h-32 w-full rounded-2xl bg-surface p-3.5 text-[15px] leading-relaxed outline-2 outline-accent"
                     aria-label={`${student.name}에게 보낼 문구`}
@@ -458,6 +610,7 @@ export function StudentsView({
                   <button
                     type="button"
                     title="눌러서 이 학생 문구만 고치기"
+                    disabled={ai.pending}
                     className="max-w-[90%] rounded-2xl rounded-tr-md bg-kakao px-3.5 py-2.5 text-left text-[15px] leading-relaxed break-words whitespace-pre-wrap text-kakao-ink"
                     onClick={() => setWriting(student.id)}
                   >

@@ -5,12 +5,13 @@ import { requireUser } from "./auth";
 import type { ActionResult } from "./actions";
 import { db, transaction } from "./db";
 import { addJobFiles, filesOf, insertJob, storeFiles } from "./jobs";
-import { forgetEmptyRuns } from "./auto/store";
+import { forgetEmptyRuns, getSender } from "./auto/store";
 import { blankLeft, CARE_END, CARE_START, isActive, mayStillGet, TOKENS } from "./auto/rules";
 import { localDate } from "./auto/schedule";
 import { SPEED_PRESETS } from "./send-speed";
-import { OfficeError } from "./office";
+import { fetchDraft, OfficeError, WISHES, type Wish } from "./office";
 import { currentSnapshot, refreshSnapshot, studentLinks } from "./students";
+import { isReason, personalPart, type Reason } from "./today";
 
 const MAX_TEXT = 3000;
 
@@ -83,6 +84,31 @@ export async function setAllCare(studentIds: number[], on: boolean): Promise<Act
   transaction(() => studentIds.forEach((id) => change.run(id)));
   refresh();
   return { ok: true, message: studentIds.length > 1 ? `${studentIds.length}명을 올케어반${on ? "으로 표시" : "에서 해제"}했습니다.` : undefined };
+}
+
+/** Has the office's AI write or change the text on the page. A person reads it and sends it. */
+export async function draftText(reason: Reason, wish: Wish, current: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  await requireUser();
+  if (!isReason(reason) || !WISHES.includes(wish) || typeof current !== "string") return { ok: false, error: "요청이 올바르지 않습니다." };
+  let text = "";
+  if (wish !== "new") {
+    const snapshot = currentSnapshot();
+    const { phone } = getSender("");
+    text = (phone ? current.replaceAll(phone, "{담당자번호}") : current).trim();
+    if (!text) return { ok: false, error: "고칠 문구가 없습니다. 문구를 먼저 적어 주세요." };
+    if (text.length > MAX_TEXT) return { ok: false, error: `문구가 ${MAX_TEXT}자를 넘습니다.` };
+    // The AI could drop the marks and keep what stands between them: then everybody would get it.
+    if (text.includes(CARE_START) || text.includes(CARE_END)) return { ok: false, error: "올케어반만 받는 부분이 있는 문구는 AI로 고칠 수 없습니다. 직접 고쳐 주세요." };
+    const names = [...(snapshot?.courses ?? []).flatMap((course) => [course.name, course.loginId]), ...studentLinks().values()];
+    const personal = personalPart(text, names);
+    if (personal) return { ok: false, error: `문구에 학생 정보(${personal})가 적혀 있어 AI에 보내지 않았습니다. 이름은 {이름}으로 바꾸고, 전화번호나 아이디는 지운 뒤 다시 눌러 주세요.` };
+  }
+  try {
+    return { ok: true, text: await fetchDraft(reason, wish, text) };
+  } catch (error) {
+    if (error instanceof OfficeError) return { ok: false, error: error.message };
+    throw error;
+  }
 }
 
 /** A job with each student's own text, as shown and edited on the page. It is sent from 발송 내역 after a confirm. */

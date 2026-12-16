@@ -1,11 +1,12 @@
 import { Suspense } from "react";
 import { PanelSkeleton } from "@/components/page-header";
-import { getRules, getSender } from "@/lib/auto/store";
+import { dueToday, getRules, getSender } from "@/lib/auto/store";
 import { commonValues, RULE_INFO } from "@/lib/auto/rules";
-import { localDate } from "@/lib/auto/schedule";
+import { localDate, localMinute } from "@/lib/auto/schedule";
 import { getFriends } from "@/lib/data";
 import { isActive } from "@/lib/auto/rules";
-import { allCareStudents, autoOffStudents, currentSnapshot, loadProblem, refreshSnapshot, snapshotProblem, studentLinks } from "@/lib/students";
+import { allCareStudents, autoOffStudents, currentSnapshot, loadProblem, messagedToday, refreshSnapshot, snapshotProblem, studentLinks } from "@/lib/students";
+import { groupsOn } from "@/lib/today";
 import { NoStudents } from "./no-students";
 import { StudentsView, type Student } from "./students-view";
 
@@ -15,11 +16,14 @@ async function StudentsPanel() {
   const snapshot = currentSnapshot() ?? (await refreshSnapshot().catch(() => null));
   if (!snapshot) return <NoStudents reason={loadProblem()} />;
 
-  const today = localDate(new Date());
+  const now = new Date();
+  const today = localDate(now);
   const rules = getRules();
   const links = studentLinks();
   const off = autoOffStudents();
   const allCare = allCareStudents();
+  const messaged = messagedToday();
+  const due = dueToday(snapshot, now);
   const students = new Map<number, Student>();
   for (const course of snapshot.courses) {
     if (!isActive(course)) continue; // canceled or finished: not somebody to write to about this course
@@ -30,6 +34,7 @@ async function StudentsPanel() {
       kakaoName: links.get(course.studentId) ?? null,
       autoOff: off.has(course.studentId),
       allCare: allCare.has(course.studentId),
+      busy: messaged.get(links.get(course.studentId) ?? "") ?? (due.has(course.studentId) ? `${due.get(course.studentId)} 자동발송 예정` : null),
       courses: [],
     };
     // Only the weeks that can still be attended: the others are not needed there, and there are many.
@@ -42,6 +47,8 @@ async function StudentsPanel() {
     <StudentsView
       common={commonValues(getSender(snapshot.manager), period)}
       students={[...students.values()].sort((a, b) => a.name.localeCompare(b.name, "ko"))}
+      stale={snapshotProblem(snapshot) !== ""}
+      groups={groupsOn(snapshot.courses, localMinute(now))} // from all weeks: the ones that closed are left out above
       friendNames={friends.map((friend) => friend.name)}
       templates={rules.map((rule) => ({ label: RULE_INFO[rule.kind].label, text: rule.text }))}
       manager={snapshot.manager}

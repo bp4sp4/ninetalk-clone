@@ -1,5 +1,6 @@
 import "server-only";
 // The token owner's students on this PC: the office's last answer, and which KakaoTalk friend each one is.
+import { MAYBE_SENT } from "./daemon";
 import { db, getSetting, setSetting, transaction } from "./db";
 import { fetchStudents, OFFICE_ORIGIN, OfficeError, TOKEN_MARK } from "./office";
 import { parseSnapshot, type Snapshot } from "./sd/types";
@@ -84,5 +85,22 @@ export const studentLinks = () =>
   new Map((db.prepare("SELECT student_id, kakao_name FROM student_links").all() as { student_id: number; kakao_name: string }[]).map((row) => [row.student_id, row.kakao_name]));
 export const allCareStudents = () =>
   new Set((db.prepare("SELECT student_id FROM student_all_care").all() as { student_id: number }[]).map((row) => row.student_id));
+/** KakaoTalk name -> why not to write to it again without a look: it got something from this app today, or is about to. */
+export function messagedToday(): Map<string, string> {
+  const rows = db
+    .prepare(
+      `SELECT r.name, r.status, r.error, date(j.created_at, 'localtime') = date('now', 'localtime') AS today
+       FROM send_job_recipients r JOIN send_jobs j ON j.id = r.job_id
+       WHERE (r.status = 'pending' AND j.status IN ('queued', 'sending')) OR (r.status != 'pending' AND j.created_at >= datetime('now', '-2 days'))`,
+    )
+    .all() as { name: string; status: string; error: string | null; today: number }[];
+  const names = new Map<string, string>();
+  for (const { name, status, error, today } of rows) {
+    if (status === "pending") names.set(name, "발송 대기 중");
+    else if (today && status === "sent" && !names.has(name)) names.set(name, "오늘 보냄");
+    else if (today && status === "failed" && MAYBE_SENT.has(error ?? "") && !names.has(name)) names.set(name, "갔는지 확인 필요");
+  }
+  return names;
+}
 export const autoOffStudents = () =>
   new Set((db.prepare("SELECT student_id FROM student_auto_off").all() as { student_id: number }[]).map((row) => row.student_id));

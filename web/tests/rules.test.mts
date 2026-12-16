@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addDays, blankLeft, careBroken, commonValues, dayWordProblem, examOver, fillTemplate, forStudent, manualMatches, RULE_INFO, RULE_KINDS, targetsOn, tokensFor, tokenValues, unknownTokens, weekday, withObject, type RuleKind } from "../lib/auto/rules.ts";
+import { addDays, blankLeft, careBroken, commonValues, dayWordProblem, examOver, fillTemplate, forStudent, manualMatches, RULE_INFO, RULE_KINDS, targetsOn, takenByOther, tokensFor, tokenValues, unknownTokens, weekday, withObject, type RuleKind } from "../lib/auto/rules.ts";
 import { isSendTime, phaseOf, sendAtFor } from "../lib/auto/schedule.ts";
 import { parseSnapshot, type Snapshot } from "../lib/sd/types.ts";
 
@@ -78,6 +78,34 @@ test("no attendance notice once the week has closed", () => {
   assert.deepEqual(days("attendance", s), ["2027-01-07"]);
 });
 
+test("진도 0% and 출석 미달 share the students of a day, with all their courses", () => {
+  const all = snap([
+    course({ progress: 0 }), // 5: nothing done
+    course({ id: 20, studentId: 6, progress: 0 }), // 6: one course begun, the week not finished
+    course({ id: 21, studentId: 6, progress: 5 }),
+    course({ id: 30, studentId: 7, progress: 0 }), // 7: attended the week in the other one
+    course({ id: 31, studentId: 7, progress: 6.7 }),
+  ], [[31, 1]]).courses;
+  const date = "2026-12-31";
+  assert.deepEqual([...takenByOther("attendance", all, date)], ["5:1"]);
+  assert.deepEqual([...takenByOther("not_started", all, date)], ["6:1", "7:1"]);
+  // Any other week is 출석 미달's alone.
+  assert.equal(takenByOther("attendance", all, "2027-01-07").size, 0);
+});
+
+test("nothing done a week after the start: one notice, with the key of that week's attendance notice", () => {
+  const zero = snap([course({ progress: 0 }), course({ id: 11, lecture: "아동복지론", progress: 0 }), course({ id: 12, lecture: "심리학개론" })]);
+  assert.deepEqual(days("not_started", zero), ["2026-12-31"]);
+  const [target] = targetsOn("not_started", zero.courses, "2026-12-31");
+  const values = tokenValues(target.name, target.matches);
+  assert.equal(values["{과목}"], "사회복지학개론, 아동복지론");
+  assert.equal(`${values["{주차}"]} ${values["{출석마감}"]}`, "1주차 1월 6일(수)");
+  assert.deepEqual(target.keys, targetsOn("attendance", zero.courses, "2026-12-31")[0].keys);
+  for (const progress of [6.7, null]) assert.deepEqual(days("not_started", snap([course({ progress })])), [], String(progress));
+  assert.deepEqual(days("not_started", snap([course({ progress: 0, status: "004005" })])), []);
+  assert.deepEqual(days("not_started", snap([course({ progress: 0 })], [[10, 1]])), []); // the two numbers disagree
+});
+
 const COMMON = commonValues({ name: "김담당", phone: "010-1234-5678" }, { date: "2027-01-15", from: "2027-01-04", to: "2027-01-29", docs: "2027-02-05" });
 
 test("texts get the right dates", () => {
@@ -130,7 +158,7 @@ test("only 올케어반 students get their part", () => {
 });
 
 test("the word after a notice's name", () => {
-  assert.deepEqual(RULE_KINDS.map((kind) => withObject(RULE_INFO[kind].label).at(-1)), ["를", "를", "를", "을", "을", "를"]);
+  assert.deepEqual(RULE_KINDS.map((kind) => withObject(RULE_INFO[kind].label).at(-1)), ["를", "를", "를", "를", "을", "을", "를"]);
 });
 
 test("places nobody filled in are found", () => {
@@ -140,11 +168,11 @@ test("places nobody filled in are found", () => {
 
 test("every draft fills completely", () => {
   const s = snap([course()]);
-  const when: Record<RuleKind, string> = { start: "2026-12-24", exam_before: "2027-02-10", exam_absent: "2027-02-15", attendance: "2026-12-31", end: "2027-04-07", admin: "2027-01-15" };
+  const when: Record<RuleKind, string> = { start: "2026-12-24", not_started: "2026-12-31", exam_before: "2027-02-10", exam_absent: "2027-02-15", attendance: "2026-12-31", end: "2027-04-07", admin: "2027-01-15" };
   for (const kind of RULE_KINDS) {
     const { draft } = RULE_INFO[kind];
     assert.deepEqual(unknownTokens(draft, tokensFor(kind)), [], kind);
-    const [target] = targetsOn(kind, s.courses, when[kind], ["2027-01-15"]);
+    const [target] = targetsOn(kind, (kind === "not_started" ? snap([course({ progress: 0 })]) : s).courses, when[kind], ["2027-01-15"]);
     const { text, missing } = fillTemplate(forStudent(draft, true), tokenValues(target.name, target.matches, COMMON));
     assert.deepEqual(missing, [], kind);
     assert.equal(blankLeft(text), null, kind);
