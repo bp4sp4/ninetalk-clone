@@ -72,6 +72,7 @@ sealed class FriendSync
             Log?.Invoke(msg);
         }
 
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         Write(keyword.Length == 0 ? "친구 목록 읽기 시작" : $"친구 검색 '{keyword}' 시작");
         try
         {
@@ -90,7 +91,7 @@ sealed class FriendSync
                 lock (gate) { result.Add(friend); count = result.Count; }
             }, cts.Token, Write);
             lock (gate) summary = done;
-            Write($"친구 {count}명 읽음");
+            Write($"친구 {count}명 읽음, {clock.Elapsed.TotalSeconds:F0}초 걸림");
             if (done.Unreadable > 0 || done.Expected is int shown && done.Read + done.Unreadable < shown)
                 ErrorLog.Add("친구 불러오기", $"읽은 친구 {done.Read}명, 카카오톡 표시 {done.Expected?.ToString() ?? "?"}명, 못 읽은 행 {done.Unreadable}개 (자세한 것은 last-sync.log)");
         }
