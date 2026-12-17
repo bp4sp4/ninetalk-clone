@@ -78,7 +78,7 @@ public sealed class KakaoWindow
             processes.Where(pid => !withWindow.Contains(pid)).ToHashSet());
     }
 
-    static bool InSandbox(IntPtr window) =>
+    internal static bool InSandbox(IntPtr window) =>
         KakaoNames.BoxName(Native.RawClassName(window)) is not null || KakaoNames.HasSandboxMarks(Native.WindowText(window));
 
     static readonly int OurSession = OwnSession();
@@ -89,6 +89,13 @@ public sealed class KakaoWindow
     {
         try { return process.SessionId == OurSession; }
         catch { return true; } // it just ended, or may not be asked: judged by its windows
+    }
+
+    /// <summary>Whether a KakaoTalk of this kind has a window (a login screen counts).</summary>
+    internal static bool AnyOpen()
+    {
+        var found = FindAll();
+        return found.Plain.Count + found.Sandboxed.Count > 0;
     }
 
     /// <summary>More than one KakaoTalk is open (a login screen counts), or one is sandboxed: quitting and starting

@@ -93,12 +93,15 @@ sealed class SendService
     /// <summary>Starts a job. Returns null when started, otherwise the status that prevents it.</summary>
     public string? TryStart(long id, List<Recipient> recipients, Settings settings, bool dryRun = false, Attachments? attachments = null)
     {
+        lock (FriendSync.Starting)
         lock (gate)
         {
             if (running is not null) return "SendMessage";
             if (OtherBusy?.Invoke() == true) return "GetKaoFriends";
-            var kakaoState = KakaoWindow.Detect(out var kakao);
-            if (kakaoState != KakaoState.Ready || kakao is null) return kakaoState.ToString();
+            var (kakaoState, _) = AnyKakao.Detect(out var kakao, out var qt, fresh: true);
+            if (kakaoState != KakaoState.Ready || kakao is null && qt is null) return kakaoState.ToString();
+            // Only text goes through the new KakaoTalk so far (QtSender): refused before anything is sent.
+            if (qt is not null && attachments is { Count: > 0 }) return "NewKakaoNoFiles";
 
             var cts = new CancellationTokenSource();
             running = cts;
@@ -106,7 +109,7 @@ sealed class SendService
             state = "running";
             processed = 0;
             results = new List<Result>();
-            _ = Task.Run(() => Run(kakao, recipients, settings, attachments ?? Attachments.None, dryRun, cts));
+            _ = Task.Run(() => Run(kakao, qt, recipients, settings, attachments ?? Attachments.None, dryRun, cts));
             return null;
         }
     }
@@ -124,7 +127,8 @@ sealed class SendService
         return Snapshot().results;
     }
 
-    async Task Run(KakaoWindow kakao, List<Recipient> recipients, Settings settings, Attachments attachments, bool dryRun, CancellationTokenSource cts)
+    /// <summary>One of the two KakaoTalks is given: the old one (classic) or the new one (newer).</summary>
+    async Task Run(KakaoWindow? classic, QtKakao? newer, List<Recipient> recipients, Settings settings, Attachments attachments, bool dryRun, CancellationTokenSource cts)
     {
         var ct = cts.Token;
         // Per-job log (overwritten each job), without names or message text, for finding out where a send
@@ -145,9 +149,11 @@ sealed class SendService
                 ErrorLog.Add("발송", msg);
             Log?.Invoke(msg);
         }
-        bool wasShown = kakao.MainShown, wasIconic = Native.IsIconic(kakao.Main);
-        bool wasChatTab = kakao.ChatTabSelected;
-        var s = Native.GetDpiForWindow(kakao.Main) / 96.0;
+        var qt = newer is null ? null : new QtSender(newer, Write);
+        var kakao = classic!; // not used when qt is set
+        bool wasShown = qt is not null || kakao.MainShown, wasIconic = qt is null && Native.IsIconic(kakao.Main);
+        bool wasChatTab = qt is null && kakao.ChatTabSelected;
+        var s = qt is null ? Native.GetDpiForWindow(kakao.Main) / 96.0 : 1;
         string finalState = "done";
         bool restartSkipped = false;
         Write($"발송 시작: {recipients.Count}명, {settings.IntervalMs}ms 간격"
@@ -155,6 +161,7 @@ sealed class SendService
             + (attachments.Images.Count > 0 ? $", 이미지 {attachments.Images.Count}장" : "")
             + (attachments.Files.Count > 0 ? $", 파일 {attachments.Files.Count}개" : "")
             + (attachments.Count > 0 && attachments.ImageFirst ? " (첨부 먼저)" : "")
+            + (qt is not null ? ", 새 카카오톡" : "")
             + (dryRun ? " (dry-run)" : ""));
         // Files are written once per job, each in a folder of its own so the recipient sees its original name.
         // Kept a few minutes after the job (KakaoTalk may still be reading the last one); folders left by an
@@ -173,7 +180,8 @@ sealed class SendService
                 filePaths.Add(filePath);
             }
 
-            if (!wasShown)
+            if (qt is not null) await qt.BeginAsync(ct);
+            else if (!wasShown)
             {
                 Native.ShowWindow(kakao.Main, Native.SW_SHOWNOACTIVATE);
                 await Task.Delay(400, ct);
@@ -184,13 +192,16 @@ sealed class SendService
                 if (ct.IsCancellationRequested) { finalState = "stopped"; break; }
                 var r = recipients[i];
                 string? error;
-                if (!kakao.Ready) error = "kakao_not_ready";
+                if (!(qt is null ? kakao.Ready : await qt.ReadyAsync())) error = "kakao_not_ready";
                 else if (string.IsNullOrWhiteSpace(r.Text) && attachments.Count == 0) error = "send_failed"; // nothing to send
+                // "김민수" and "김 민수" in one job: a chat's title is compared without spaces, so it could be either's.
+                else if (recipients.Any(other => other.Name != r.Name && KakaoNames.Same(other.Name, r.Name))) error = "duplicate_name";
                 else
                 {
                     try
                     {
-                        error = await KakaoSender.SendOneAsync(kakao, r.Name, string.IsNullOrWhiteSpace(r.Text) ? "" : r.Text, attachments.Images,
+                        error = qt is not null ? await qt.SendOneAsync(r.Name, r.Text!, dryRun)
+                            : await KakaoSender.SendOneAsync(kakao, r.Name, string.IsNullOrWhiteSpace(r.Text) ? "" : r.Text, attachments.Images,
                             filePaths, attachments.ImageFirst, dryRun, m => Write(m), CancellationToken.None);
                     }
                     catch (Exception ex) { Write($"  #{r.Id}: {ex.Message}"); error = "send_failed"; }
@@ -226,6 +237,12 @@ sealed class SendService
 
                 if (settings.Restart && settings.SplitCount is int n && (i + 1) % n == 0)
                 {
+                    if (qt is not null)
+                    {
+                        if (!restartSkipped) Write("새 카카오톡은 재시작하지 않고 그대로 계속 보냄");
+                        restartSkipped = true;
+                        continue;
+                    }
                     if (KakaoWindow.RestartWouldMixAccounts())
                     {
                         if (!restartSkipped) Write("카카오톡이 여러 개 켜져 있거나 샌드박스 안에 있어 재시작하지 못함, 그대로 계속 보냄");
@@ -254,6 +271,7 @@ sealed class SendService
         {
             try
             {
+                qt?.End();
                 if (wasChatTab) FriendListReader.Click(kakao.OnlineView, (int)Math.Round(FriendListReader.TabX * s), (int)Math.Round(FriendListReader.ChatTabY * s));
                 if (!wasShown)
                 {

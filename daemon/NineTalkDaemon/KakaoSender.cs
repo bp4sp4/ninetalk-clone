@@ -8,7 +8,8 @@ namespace NineTalkDaemon;
 ///    0 rows → not_found, 2+ rows → duplicate_name; nothing is opened.
 /// 2. Enter in the search box opens the chat with the (single) result; pressed again, then the result is
 ///    double-clicked, when nothing opens. See <see cref="OpenChatAsync"/>.
-/// 3. The new chat window's title (GetWindowText) must equal the name exactly, else room_mismatch.
+/// 3. The new chat window's title (GetWindowText) must equal the name, else room_mismatch. Only spaces may differ
+///    (they are the least sure part of a name read off the screen): the search found one friend with these letters.
 /// 4. The text goes into the chat's RichEdit with EM_REPLACESEL. In dry-run the daemon stops here, clears
 ///    the input and closes the chat. Otherwise the yellow "전송" button is clicked, and an empty input
 ///    afterwards confirms the send.
@@ -83,7 +84,7 @@ static class KakaoSender
                 var title = kakao.Title(chat);
                 log($"  채팅창 0x{chat:X} {Native.ClassName(chat)} (새로 열림: {openedByUs}), 자식: "
                     + string.Join(", ", Native.ChildWindows(chat).Select(h => Native.ClassName(h)).Distinct()));
-                if (title != name)
+                if (!KakaoNames.Same(title, name))
                 {
                     log($"  채팅방 제목이 이름과 다름 (제목 {title.Length}자, 이름 {name.Length}자)");
                     // It may be a chat the user opened meanwhile: not closed on what they are writing.
@@ -249,9 +250,15 @@ static class KakaoSender
         }
         finally
         {
-            Native.SetText(kakao.FriendSearchEdit, "");
-            FriendListReader.Click(kakao.ContactView, S(SearchCloseX), S(SearchCloseY));
+            CloseSearch(kakao, s);
         }
+    }
+
+    /// <summary>Empties the friend search and closes it, so the friend list shows again.</summary>
+    internal static void CloseSearch(KakaoWindow kakao, double s)
+    {
+        Native.SetText(kakao.FriendSearchEdit, "");
+        FriendListReader.Click(kakao.ContactView, (int)Math.Round(SearchCloseX * s), (int)Math.Round(SearchCloseY * s));
     }
 
     const int SecondEnterMs = 3000, DoubleClickMs = 6000;
@@ -318,7 +325,7 @@ static class KakaoSender
                     var r = Native.WindowRect(h);
                     return $"{Native.RawClassName(h)} 제목 {Native.WindowText(h).Length}자 {r.Width}x{r.Height} 입력창 {(MessageInput(h) != IntPtr.Zero ? "있음" : "없음")}";
                 });
-                var sameTitle = windows.Where(w => !w.IsNew && w.Title == name).ToList();
+                var sameTitle = windows.Where(w => !w.IsNew && KakaoNames.Same(w.Title, name)).ToList();
                 log($"  채팅창을 열지 못함 ({elapsed / 1000.0:F0}초, {string.Join(", ", tried)}): 열려 있던 창 {before.Count}개"
                     + (sameTitle.Count > 1 ? $", 같은 제목의 채팅창이 이미 {sameTitle.Count}개 열려 있어 고를 수 없음"
                         : sameTitle.Count == 1 ? ", 같은 제목의 채팅창이 이미 열려 있지만 카카오톡이 앞으로 가져오지 않아 쓰지 않음" : "")

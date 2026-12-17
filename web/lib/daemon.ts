@@ -5,6 +5,8 @@ export const DAEMON_URL = process.env.NEXT_PUBLIC_DAEMON_URL ?? "http://localhos
 /**
  * NoAccessibility: Mac only, the PC program has not been allowed to use Accessibility (System Settings).
  * DaemonBroken: Mac only, the PC program's KakaoTalk helper is missing.
+ * NewKakaoNoFiles: only as a refusal of POST /send: the new KakaoTalk (KakaoTalkUI.exe) is open, and photos or files cannot go through it yet.
+ * NewKakaoNoSend: the same from PC program 0.1.13, which could not send through it at all.
  * MultipleKakao: two or more KakaoTalk accounts are open (one may be locked); sending could go out from the wrong account, so nothing runs.
  */
 export type DaemonState =
@@ -17,12 +19,16 @@ export type DaemonState =
   | "NoAccessibility"
   | "DaemonBroken"
   | "MultipleKakao"
+  | "NewKakaoNoFiles"
+  | "NewKakaoNoSend"
   | "ShuttingDown";
 
 export type DaemonStatus = {
   status: DaemonState | string;
   version?: string;
   current_sync_cnt?: number;
+  /** While reading friends: names looked up in KakaoTalk's search so far; null until the list itself is read. */
+  current_check_cnt?: number | null;
   /** While sending: recipients handled so far. */
   current_sent_order?: number;
   /** True when this PC program can send images (Mac and Windows PC programs from 0.1.1). */
@@ -41,13 +47,15 @@ export type DaemonStatus = {
 export type SyncMode = "Start-all" | "Start-search" | "Stop";
 
 export type KakaoFriendList = {
-  /** ocr_uncertain: the OCR passes disagreed, so the name may be misread. */
+  /** ocr_uncertain: read off the screen with a doubt and not found by KakaoTalk's search either. */
   friend_list: { name: string; ocr_uncertain?: boolean }[];
   duplicate_friend_list?: string[];
   /** "친구 N" from KakaoTalk's friend tab header; null when unknown or the read did not finish. */
   kakao_friend_count?: number | null;
   /** Friend rows whose name could not be read (left out of friend_list). */
   unreadable_count?: number;
+  /** Windows: names not looked up in KakaoTalk's search, because that was stopped or could not be done. */
+  unchecked_count?: number;
   /** Windows: false when the good text recognizer did not start, so names were read with a poor one. */
   ocr_precise?: boolean;
 };
@@ -65,6 +73,8 @@ export const DAEMON_STATE_LABELS: Record<string, string> = {
   NoAccessibility: "손쉬운 사용 권한 필요",
   DaemonBroken: "PC 프로그램 설치 문제 (다시 설치 필요)",
   MultipleKakao: "카카오톡이 여러 개 켜져 있음 (보낼 계정 하나만 남기고 꺼 주세요)",
+  NewKakaoNoFiles: "새 카카오톡으로는 아직 사진·파일을 보낼 수 없습니다. 글만 있는 발송은 됩니다. 사진·파일은 이전 버전 카카오톡에서 보내 주세요",
+  NewKakaoNoSend: "새 카카오톡으로는 아직 보낼 수 없습니다. PC 프로그램을 최신 버전으로 업데이트해 주세요",
   ShuttingDown: "PC 프로그램 종료 중",
 };
 

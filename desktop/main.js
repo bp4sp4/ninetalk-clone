@@ -229,6 +229,27 @@ async function requestDaemonShutdown() {
 // the Mac program allows 2 min + 2 min a file, ../daemon-mac/server.mjs).
 const LAST_RECIPIENT_MS = 13 * 60 * 1000;
 
+// The PC program is started again when it ends on its own (a crash, 종료 in its tray menu): without it nothing can be
+// read or sent, and nobody would know to restart the app. Not for ever, in case it cannot run on this PC.
+const DAEMON_RESTART_MS = 3000;
+const DAEMON_RESTARTS = { most: 5, withinMs: 10 * 60 * 1000 };
+let daemonRestarts = [];
+
+function restartDaemon(run) {
+  const now = Date.now();
+  daemonRestarts = daemonRestarts.filter((at) => now - at < DAEMON_RESTARTS.withinMs);
+  if (daemonRestarts.length >= DAEMON_RESTARTS.most) {
+    logError("the PC program keeps ending; not starting it again until the app is restarted");
+    return;
+  }
+  daemonRestarts.push(now);
+  setTimeout(() => {
+    if (quitting || run !== servicesRun) return;
+    log("starting the PC program again");
+    startDaemon(run).catch((e) => logError("could not start the PC program again:", e?.message ?? e));
+  }, DAEMON_RESTART_MS);
+}
+
 async function startDaemon(run) {
   // The app is closing or locking: do not start a PC program nothing would stop.
   const cancelled = () => quitting || run !== servicesRun;
@@ -289,14 +310,17 @@ async function startDaemon(run) {
     const onExit = (cb) => (exited ? cb() : child.once("exit", cb));
     child.once("exit", (code) => {
       exited = true;
-      if (!quitting && !stopping) logError("PC program exited while the app was running, code", code);
+      if (quitting || stopping) return;
+      logError("PC program exited while the app was running, code", code);
+      children.splice(children.indexOf(entry), 1);
+      restartDaemon(run);
     });
     child.on("error", (e) => {
       // A failed spawn may never emit "exit"; do not wait for it on quit.
       exited = true;
       logError("PC program failed to start:", e.message);
     });
-    children.push({
+    const entry = {
       name: "PC program",
       stop: async () => {
         stopping = true;
@@ -304,7 +328,8 @@ async function startDaemon(run) {
         await requestDaemonShutdown();
         if (!(await waitForExit(onExit, 3000))) child.kill();
       },
-    });
+    };
+    children.push(entry);
     return;
   }
 

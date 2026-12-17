@@ -205,7 +205,8 @@ async function start(run: Run, rule: Rule, people: ReturnType<typeof audienceOf>
     await sleep(2000);
     const result = await getSendResult().catch(() => null);
     if (result?.job_id === jobId) return jobId;
-    if (result) others++;
+    // 0 (Windows): it has run no job since it was started. It may have been started again after taking this one.
+    if (result && result.job_id !== 0) others++;
   }
   if (others === 5) return undo("planned", "PC 프로그램이 받지 못했습니다 — 잠시 뒤 다시 해 봅니다.");
   finishUnknown(run.id, userId, jobId);

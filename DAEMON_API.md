@@ -24,7 +24,7 @@
 | status | 의미 |
 |---|---|
 | `Ready` | 카카오톡 로그인됨, 작업 없음 |
-| `GetKaoFriends` | 친구 목록 읽는 중 (`current_sync_cnt` = 지금까지 읽은 수) |
+| `GetKaoFriends` | 친구 목록 읽는 중 (`current_sync_cnt` = 지금까지 읽은 수). Windows 는 목록을 다 읽은 뒤 이름을 한 명씩 카카오톡 검색으로 확인하며, 그동안 `current_check_cnt` = 확인한 수(그 전에는 `null`) |
 | `SendMessage` | 발송 중 |
 | `NotRunning` | PC 카카오톡이 실행되지 않음 |
 | `LoggedOut` | PC 카카오톡 로그아웃 상태 |
@@ -32,6 +32,7 @@
 | `NoAccessibility` | (맥) PC 프로그램에 손쉬운 사용 권한이 없음 |
 | `DaemonBroken` | (맥) PC 프로그램의 카카오톡 조작 도구(`kakao-mac`)가 없거나 실행할 수 없음 |
 | `MultipleKakao` | 카카오톡 계정이 여러 개 켜져 있어(하나가 잠겨 있어도 셈) 어느 계정인지 정할 수 없음. 다른 계정으로 보낼 수 있어 친구 읽기·발송을 시작하지 않음. 맥은 카카오톡이 2개 이상 실행 중이면 로그인 여부와 상관없이 이 상태 |
+| `NewKakaoNoFiles` | (Windows) `/send` 거절에만 쓰임. 새 카카오톡(`KakaoTalkUI.exe`)이 켜져 있는데 사진·파일이 있는 요청임. 글만 있는 요청은 받음 (0.1.14부터. 0.1.13은 글도 `NewKakaoNoSend`로 거절) |
 | `ShuttingDown` | PC 프로그램이 종료하는 중. 새 작업은 409 `{ "status": "ShuttingDown" }` |
 
 - `images` (선택, `bool`): 이 PC 프로그램이 이미지 발송을 지원하면 `true`(맥, Windows 둘 다. Windows 는 PNG·JPG·GIF·BMP 를 사진으로, WebP·HEIC 는 파일로 보냄). 웹은 이 값이 `true` 일 때만 이미지가 있는 요청의 발송 버튼을 엽니다. 지원하지 않는 PC 프로그램은 이미지가 있는 `/send` 를 `400 images_not_supported` 로 거절합니다.
@@ -71,9 +72,10 @@ PC 카카오톡 친구 탭에서 친구 이름을 읽기 시작합니다. 바로
 
 선택 필드 (화면 OCR로 이름을 읽는 데몬이 판독 품질을 알려 주려고 넣습니다. 없으면 웹은 표시만 생략합니다):
 
-- `friend_list[].ocr_uncertain` (`bool`): OCR 배율별 판독이 서로 달라 이름이 틀렸을 수 있음. 웹은 "확인 필요"로 표시하고 기본 선택하지 않습니다.
+- `friend_list[].ocr_uncertain` (`bool`): 화면에서 읽은 이름이 확실하지 않고 카카오톡 검색으로도 확인되지 않음. 웹은 "확인 필요"로 표시하고 기본 선택하지 않습니다.
 - `kakao_friend_count` (`number | null`): 카카오톡 친구 탭 헤더의 "친구 N" 숫자. 헤더를 못 읽었거나 동기화가 중단·실패해 끝까지 읽지 못했으면 `null`. `Start-search` 에서도 걸러지기 전 전체 친구 수입니다.
 - `unreadable_count` (`number`): 친구 행은 찾았지만 이름을 못 읽어 `friend_list` 에서 빠진 행 수(전체 기준). 끝까지 읽지 못했으면 `0`.
+- `unchecked_count` (`number`, Windows): 카카오톡 검색으로 확인하지 못하고 남은 이름 수(중단했거나 도중에 멈춤). 새 카카오톡은 이름을 글자 그대로 읽어 `0`. 웹은 0보다 크면 알립니다.
 - `ocr_precise` (`bool`, Windows): `false` 면 정밀 글자 인식(PaddleOCR)이 켜지지 않아 Windows OCR로 읽었음. 웹은 틀린 이름이 많을 수 있다고 알립니다.
 
 ## 발송
@@ -118,13 +120,13 @@ PC 카카오톡 친구 탭에서 친구 이름을 읽기 시작합니다. 바로
 - `send_mode`: `restart`(재시작 발송)면 `split_send_count` 명마다 PC 카카오톡을 껐다 켭니다(카카오톡 자동 로그인 필요). 다시 로그인 상태가 되지 않으면 작업은 `failed` 로 끝나고 남은 사람은 보내지 않습니다. `normal`(일반 발송)이면 재시작 없이 계속 보냅니다.
 - `split_send_count` (`number | null`): 재시작 주기(명). `normal` 에서는 쓰지 않습니다.
 - `speed_rate` 1~5: 예전 형식. `interval_ms` 를 모르는 데몬을 위해 같이 보냅니다(1=2000, 2=1200, 3=800, 4=400, 5=200ms에 해당). 데몬은 `interval_ms` 가 있으면 그것을 씁니다.
-- 맥 PC 프로그램은 아직 카카오톡 재시작을 하지 않습니다(`restart` 여도 재시작 없이 계속).
+- 맥 PC 프로그램과 Windows의 새 카카오톡(`KakaoTalkUI.exe`)은 재시작을 하지 않습니다(`restart` 여도 재시작 없이 계속).
 - 응답: `202 { "ok": true }`. 다른 작업 중이거나 카카오톡이 준비되지 않았으면 `409 { "ok": false, "status": "<현재 status>" }`.
 - 시작하면 `/status` 가 `SendMessage` 가 되고, `current_sent_order`(지금까지 처리한 수)를 넣어 줍니다. 끝나거나 중단되면 `Ready`.
 
 **한 명 보낼 때 반드시 지킬 것**
 
-1. 친구 검색으로 채팅방을 연 뒤, **채팅방 제목이 `name` 과 정확히 같은지 확인**하고 다를 때는 보내지 말고 `failed` (`room_mismatch`) 처리합니다.
+1. 친구 검색으로 채팅방을 연 뒤, **채팅방 제목이 `name` 과 같은지 확인**하고(Windows 는 띄어쓰기만 다른 것은 같은 이름으로 봅니다. 검색 결과가 한 명일 때만 여기까지 옵니다) 다를 때는 보내지 말고 `failed` (`room_mismatch`) 처리합니다.
 2. 검색 결과가 0명이면 `failed` (`not_found`), 2명 이상이면 `failed` (`duplicate_name`) 처리하고 보내지 않습니다.
 3. 입력창에 넣은 뒤 전송하고, 연 채팅방은 닫습니다.
 

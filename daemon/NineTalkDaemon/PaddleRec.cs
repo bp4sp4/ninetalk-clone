@@ -52,11 +52,20 @@ sealed class PaddleRec : IDisposable
 
     public string Describe() => $"PaddleOCR korean rec: input height {height}, classes {classes.Length}";
 
-    /// <summary>Recognizes one text line in <paramref name="region"/> of the image. Returns the text and its mean character confidence.</summary>
-    public (string Text, float Confidence) Recognize(Bitmap source, Rectangle region)
+    const float OtherMinP = 0.04f;
+    const int MaxOthers = 3;
+    // The dictionary holds the lone consonants twice; these (U+1100...) look the same and match nothing typed.
+    const string Conjoining = "ᄀᄁᄂᄃᄄᄅᄆᄇᄈᄉᄊᄋᄌᄍᄎᄏᄐᄑᄒ", Compatibility = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+    static string Typed(string letter) => letter.Length == 1 && Conjoining.IndexOf(letter[0]) is >= 0 and var i ? Compatibility[i].ToString() : letter;
+
+    /// <summary>
+    /// The letters of one text line in <paramref name="region"/> of the image, left to right, without spaces (the
+    /// recognizer drops many of them). X is measured from the left of the region.
+    /// </summary>
+    public List<Letter> Recognize(Bitmap source, Rectangle region)
     {
         region.Intersect(new Rectangle(Point.Empty, source.Size));
-        if (region.Width <= 0 || region.Height <= 0) return ("", 0);
+        if (region.Width <= 0 || region.Height <= 0) return new List<Letter>();
 
         int width = Math.Max(height, (int)Math.Ceiling(region.Width * (double)height / region.Height));
         using var line = new Bitmap(width, height, PixelFormat.Format32bppArgb);
@@ -99,9 +108,8 @@ sealed class PaddleRec : IDisposable
         }
 
         // Greedy CTC decoding: best class per step, drop blanks (0) and repeats.
-        var text = new System.Text.StringBuilder();
-        float confSum = 0;
-        int kept = 0, previous = -1;
+        var letters = new List<Letter>();
+        int previous = -1;
         for (int t = 0; t < steps; t++)
         {
             int best = 0;
@@ -111,15 +119,16 @@ sealed class PaddleRec : IDisposable
                 var p = output[t * numClasses + c];
                 if (p > bestP) { bestP = p; best = c; }
             }
-            if (best != 0 && best != previous && best < classes.Length)
+            if (best != 0 && best != previous && best < classes.Length && !string.IsNullOrWhiteSpace(classes[best]))
             {
-                text.Append(classes[best]);
-                confSum += bestP;
-                kept++;
+                var others = Enumerable.Range(1, Math.Min(numClasses, classes.Length) - 1)
+                    .Where(c => c != best && output[t * numClasses + c] >= OtherMinP && !string.IsNullOrWhiteSpace(classes[c]))
+                    .OrderByDescending(c => output[t * numClasses + c]).Take(MaxOthers).Select(c => Typed(classes[c])).ToList();
+                letters.Add(new Letter(Typed(classes[best]), bestP, (t + 0.5) / steps * region.Width, others));
             }
             previous = best;
         }
-        return (text.ToString().Trim(), kept == 0 ? 0 : confSum / kept);
+        return letters;
     }
 
     public void Dispose() => session.Dispose();

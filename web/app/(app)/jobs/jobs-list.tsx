@@ -68,6 +68,7 @@ function unsupportedReason(job: JobSummary, support: Support) {
 export function JobsList({ jobs }: { jobs: JobSummary[] }) {
   const { pending, notice, setNotice, run } = useAction();
   const { ask, sheet } = useConfirm();
+  const router = useRouter();
   const [active, setActive] = useState<ActiveRun | null>(null);
   const [starting, setStarting] = useState(false);
   // What the PC program can send besides text (images: Mac and Windows; files: Windows). null = unknown.
@@ -96,7 +97,14 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
       try {
         const result = await getSendResult();
         failures = 0;
-        if (result.job_id !== active.jobId) return;
+        if (result.job_id !== active.jobId) {
+          // It was started again meanwhile and knows nothing of this run, or it is at another one (an automatic send).
+          clearInterval(timer);
+          setActive(null);
+          router.refresh();
+          setNotice({ tone: "error", text: "이 발송의 결과를 더 받을 수 없습니다(PC 프로그램이 다시 켜졌을 수 있습니다). ‘발송 중’으로 남아 있으면 카카오톡에서 마지막 사람을 확인한 뒤 ‘결과 정리하기’를 눌러 주세요." });
+          return;
+        }
         const finished = result.state !== "running";
         const fresh = result.results.slice(recorded.current);
         if (fresh.length > 0 || finished) {
@@ -242,7 +250,6 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
   };
 
   // Arriving from the composer (/jobs?send=<id>): offer to send the request just made. start() still asks.
-  const router = useRouter();
   const sendParam = Number(useSearchParams().get("send"));
   // The number, not just "done": this page stays alive in the background and is shown again for the next request.
   const offered = useRef(0);

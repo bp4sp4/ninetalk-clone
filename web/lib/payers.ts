@@ -26,6 +26,22 @@ const labelOf = (kakaoName: string): Label => {
   return { text, label: text.replace(/^[^)\]）】\s\d]*[)\]）】]\s*/, "") };
 };
 
+/**
+ * What to call a friend in a text, from the KakaoTalk name: "등사복)홍길동 1234 고졸" -> "홍길동", "ㄱ홍길동 팀장님" -> "홍길동 팀장".
+ * Without 님 at the end, because the texts say "{이름}님".
+ */
+export function callName(kakaoName: string): string {
+  const name = kakaoName.normalize("NFC").trim();
+  const label = name.replace(/^[(\[（【]?[^()[\]（）【】\s\d]*[)\]）】]\s*(?=\S)/, "");
+  const called = label
+    .replace(/^[^\p{L}]+/u, "")
+    .replace(/^[ㄱ-ㅎㅏ-ㅣ]+[\s._-]*(?=[가-힣])/, "") // a mark to sort the friend list by
+    .split(/[\d(\[（【/]/)[0]
+    .replace(/[^\p{L}\p{N}]+$/u, "")
+    .replace(/(?<=\S)\s*님$/, "");
+  return called || name;
+}
+
 /** How many letters of a are in b in the same order. */
 function inOrder(a: string, b: string): number {
   let row = new Array<number>(b.length + 1).fill(0);
