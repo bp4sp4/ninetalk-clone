@@ -32,7 +32,7 @@
 | `NoAccessibility` | (맥) PC 프로그램에 손쉬운 사용 권한이 없음 |
 | `DaemonBroken` | (맥) PC 프로그램의 카카오톡 조작 도구(`kakao-mac`)가 없거나 실행할 수 없음 |
 | `MultipleKakao` | 카카오톡 계정이 여러 개 켜져 있어(하나가 잠겨 있어도 셈) 어느 계정인지 정할 수 없음. 다른 계정으로 보낼 수 있어 친구 읽기·발송을 시작하지 않음. 맥은 카카오톡이 2개 이상 실행 중이면 로그인 여부와 상관없이 이 상태 |
-| `NewKakaoNoFiles` | (Windows) `/send` 거절에만 쓰임. 새 카카오톡(`KakaoTalkUI.exe`)이 켜져 있는데 사진·파일이 있는 요청임. 글만 있는 요청은 받음 (0.1.14부터. 0.1.13은 글도 `NewKakaoNoSend`로 거절) |
+| `NewKakaoNoFiles` | (Windows) `/send` 거절에만 쓰임. 새 카카오톡(`KakaoTalkUI.exe`)이 켜져 있는데 사진·파일이 있는 요청임. 0.1.14와 0.1.15만 씀. 0.1.16부터는 사진·파일도 받음. 0.1.13은 글도 `NewKakaoNoSend`로 거절 |
 | `ShuttingDown` | PC 프로그램이 종료하는 중. 새 작업은 409 `{ "status": "ShuttingDown" }` |
 
 - `images` (선택, `bool`): 이 PC 프로그램이 이미지 발송을 지원하면 `true`(맥, Windows 둘 다. Windows 는 PNG·JPG·GIF·BMP 를 사진으로, WebP·HEIC 는 파일로 보냄). 웹은 이 값이 `true` 일 때만 이미지가 있는 요청의 발송 버튼을 엽니다. 지원하지 않는 PC 프로그램은 이미지가 있는 `/send` 를 `400 images_not_supported` 로 거절합니다.
