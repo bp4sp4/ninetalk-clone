@@ -34,7 +34,7 @@ sealed class UploadingChats(Action<string> log)
     readonly record struct Waiting(IntPtr Chat, DateTime Until, Func<Task<bool>> Close);
     readonly List<Waiting> chats = new();
     readonly List<IntPtr> stuck = new();
-    DateTime lineBusy;
+    DateTime lineBusy, last;
 
     /// <summary>
     /// Until when something just sent may be uploading. KakaoTalk shows no progress that can be read, and closing the chat
@@ -48,7 +48,18 @@ sealed class UploadingChats(Action<string> log)
         lineBusy = (lineBusy > now ? lineBusy : now).AddMilliseconds(size / 500);
         var alone = (chatUntil > now ? chatUntil : now).AddMilliseconds(Math.Min(maxMs, 3000 + size / 150));
         var together = lineBusy.AddSeconds(3);
-        return alone > together ? alone : together;
+        var until = alone > together ? alone : together;
+        if (until > last) last = until;
+        return until;
+    }
+
+    /// <summary>
+    /// Waits for every upload of the job, also in chats that are not closed from here (the user had them open before, or a
+    /// draft is in them): quitting KakaoTalk would drop those, too.
+    /// </summary>
+    public async Task WaitAllAsync(CancellationToken ct)
+    {
+        while (last > DateTime.Now && !ct.IsCancellationRequested) await Task.Delay(300);
     }
 
     /// <summary>A chat KakaoTalk would not close is still open: it may be uploading, so KakaoTalk must not be quit.</summary>
@@ -130,7 +141,7 @@ sealed class UserWindow(Func<IntPtr, bool> isOurs)
         main = kakaoMain;
         var front = Native.GetForegroundWindow();
         if (front == IntPtr.Zero) return;
-        if (!IsKakao(front) || front != main && !IsSending(front))
+        if (!IsKakao(front) || front != main && !IsSending(front, uploading: true))
         {
             window = front;
             missed = false;
@@ -156,15 +167,15 @@ sealed class UserWindow(Func<IntPtr, bool> isOurs)
         if (window == IntPtr.Zero || !Native.IsWindow(window) || !Native.IsWindowVisible(window) || Native.IsIconic(window)) return false;
         var front = Native.GetForegroundWindow();
         if (front == window || !IsKakao(front)) return false;
-        // Another chat in front: the user went there by themselves.
-        return front == main || IsSending(front);
+        // Another chat in front, also one that is still uploading: the user went there by themselves.
+        return front == main || IsSending(front, uploading: false);
     }
 
-    /// <summary>A chat of this job, or a window that belongs to one (the file window, the question before a photo goes out).</summary>
-    bool IsSending(IntPtr front)
+    /// <summary>The chat being sent to (uploading: or one sent to before that is still open), or a window that belongs to one (the file window, the question before a photo goes out).</summary>
+    bool IsSending(IntPtr front, bool uploading)
     {
         for (int i = 0; i < 4 && front != IntPtr.Zero; i++, front = Native.GetWindow(front, Native.GW_OWNER))
-            if (front == chat || opened.Contains(front) || isOurs(front)) return true;
+            if (front == chat || opened.Contains(front) || uploading && isOurs(front)) return true;
         return false;
     }
 

@@ -774,7 +774,10 @@ sealed class QtSender(QtKakao start, SendSession job)
         // While the file window is open KakaoTalk hardly answers UI Automation: only plain window calls until it is closed.
         QtKakao.Click(chat, attach.Box);
         if (await KakaoSender.WaitForAsync<IntPtr>(8000, () => Dialogs().Select(h => (IntPtr?)h).FirstOrDefault()) is not IntPtr dialog)
+        {
+            log($"  새 창 [{string.Join("; ", Stack().Where(h => !before.Contains(h)).Select(h => $"{Native.ClassName(h)}, 소유 창 {Native.ClassName(Native.GetWindow(h, Native.GW_OWNER))}"))}]");
             return ("파일 선택 창이 뜨지 않음", false);
+        }
         await Task.Delay(300);
         var dialogOwner = Native.GetWindow(dialog, Native.GW_OWNER);
         log($"  파일 선택 창이 뜸 (소유 창: {(dialogOwner == chat ? "채팅창" : dialogOwner == IntPtr.Zero ? "없음" : dialogOwner == kakao.Main ? "메인 창" : "다른 창")})");

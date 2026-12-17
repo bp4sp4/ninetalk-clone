@@ -269,6 +269,7 @@ sealed class SendService
                         continue;
                     }
                     await job.Uploads.CloseAllAsync();
+                    await job.Uploads.WaitAllAsync(ct);
                     if (ct.IsCancellationRequested) { finalState = "stopped"; break; }
                     if (job.Uploads.AnyStuck)
                     {

@@ -410,6 +410,13 @@ static class KakaoSender
         return true;
     }
 
+    /// <summary>
+    /// A chat the user opened meanwhile. The image-send window may have a box for a caption, too, but it has no title and
+    /// belongs to the chat.
+    /// </summary>
+    static bool IsOtherChat(IntPtr window, IntPtr chat) =>
+        MessageInput(window) != IntPtr.Zero && Native.WindowText(window).Length > 0 && Native.GetWindow(window, Native.GW_OWNER) != chat;
+
     /// <summary>The chat's message box, or zero when the window is not a chat room.</summary>
     static IntPtr MessageInput(IntPtr window) => Native.ChildWindows(window)
         .FirstOrDefault(h => Native.ClassName(h).StartsWith("RICHEDIT", StringComparison.OrdinalIgnoreCase));
@@ -500,6 +507,7 @@ static class KakaoSender
             {
                 Native.ToFront(chat);
                 await Task.Delay(150, CancellationToken.None);
+                if (!prepare()) return (null, "클립보드에 이미지를 넣지 못함"); // the user may have copied something just now
             }
             bool inFront = Native.GetForegroundWindow() == chat;
             // false: nothing was sent. null (did not finish in time): it may still arrive, so watch for the window as usual.
@@ -689,7 +697,7 @@ static class KakaoSender
     /// </summary>
     static IntPtr? FindSheet(KakaoWindow kakao, IntPtr chat, HashSet<IntPtr> before)
     {
-        var fresh = KakaoWindows(kakao).Where(h => !before.Contains(h) && h != chat).ToList();
+        var fresh = KakaoWindows(kakao).Where(h => !before.Contains(h) && h != chat && !IsOtherChat(h, chat)).ToList();
         var owned = fresh.Where(h => Native.GetWindow(h, Native.GW_OWNER) == chat).ToList();
         if (owned.Count == 1) return owned[0];
         if (owned.Count > 1 || fresh.Count != 1) return null;
@@ -705,7 +713,7 @@ static class KakaoSender
     /// </summary>
     static async Task<bool> CloseLeftoversAsync(KakaoWindow kakao, IntPtr chat, HashSet<IntPtr> before, string when, Action<string> log)
     {
-        var leftovers = KakaoWindows(kakao).Where(h => !before.Contains(h) && h != chat && MessageInput(h) == IntPtr.Zero).ToList();
+        var leftovers = KakaoWindows(kakao).Where(h => !before.Contains(h) && h != chat && !IsOtherChat(h, chat)).ToList();
         foreach (var h in leftovers)
         {
             var r = Native.WindowRect(h);
