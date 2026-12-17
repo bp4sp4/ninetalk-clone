@@ -277,8 +277,8 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
         const done = new Set(scoped.filter(isChecked).map((item) => item.key));
         setCandidates((list) => list.map((item) => (done.has(item.key) ? { ...item, registered: true } : item)));
         setSelected(new Set());
-        setByHand(new Map());
-        setTouched(new Set());
+        // Only those just registered: a friend unticked by hand before this must stay out.
+        setHand([...done], false);
       },
     );
 
