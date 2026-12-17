@@ -362,6 +362,12 @@ static class FriendListReader
         return letters.Length == 2 && letters[1] == '구';
     }
 
+    /// <summary>The PaddleOCR model, or null when names are read with Windows OCR (not loaded, or NINETALK_OCR=windows).</summary>
+    static PaddleRec? Paddle => Environment.GetEnvironmentVariable("NINETALK_OCR") == "windows" ? null : PaddleRec.Shared;
+
+    /// <summary>False when names are read with Windows OCR, which misreads KakaoTalk's small bold Hangul (복 → 목).</summary>
+    public static bool Precise => Paddle is not null;
+
     /// <summary>Below this mean character confidence a PaddleOCR reading is marked uncertain.</summary>
     const float PaddleMinConfidence = 0.85f;
 
@@ -372,7 +378,7 @@ static class FriendListReader
     /// </summary>
     static async Task<List<(FriendName? name, string readings)>> ReadNamesAsync(Page page, List<Band> bands, int nameLeft)
     {
-        var paddle = Environment.GetEnvironmentVariable("NINETALK_OCR") == "windows" ? null : PaddleRec.Shared;
+        var paddle = Paddle;
         if (paddle is null) return await ReadNamesWindowsOcrAsync(page, bands, nameLeft);
 
         var compare = Environment.GetEnvironmentVariable("NINETALK_OCR_COMPARE") == "1"

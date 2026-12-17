@@ -74,6 +74,7 @@ PC 카카오톡 친구 탭에서 친구 이름을 읽기 시작합니다. 바로
 - `friend_list[].ocr_uncertain` (`bool`): OCR 배율별 판독이 서로 달라 이름이 틀렸을 수 있음. 웹은 "확인 필요"로 표시하고 기본 선택하지 않습니다.
 - `kakao_friend_count` (`number | null`): 카카오톡 친구 탭 헤더의 "친구 N" 숫자. 헤더를 못 읽었거나 동기화가 중단·실패해 끝까지 읽지 못했으면 `null`. `Start-search` 에서도 걸러지기 전 전체 친구 수입니다.
 - `unreadable_count` (`number`): 친구 행은 찾았지만 이름을 못 읽어 `friend_list` 에서 빠진 행 수(전체 기준). 끝까지 읽지 못했으면 `0`.
+- `ocr_precise` (`bool`, Windows): `false` 면 정밀 글자 인식(PaddleOCR)이 켜지지 않아 Windows OCR로 읽었음. 웹은 틀린 이름이 많을 수 있다고 알립니다.
 
 ## 발송
 

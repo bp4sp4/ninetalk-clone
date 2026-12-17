@@ -21,6 +21,25 @@ static class Program
             return;
         }
 
+        // --ocr-check <file>: loads the name-reading model, runs it once and writes the outcome and which
+        // Visual C++ runtime it uses. The build (desktop/scripts/build-daemon.mjs) stops when this fails.
+        if (args.Length > 1 && args[0] == "--ocr-check")
+        {
+            var rec = PaddleRec.Shared;
+            if (rec is not null)
+            {
+                using var blank = new Bitmap(200, 20);
+                using (var g = Graphics.FromImage(blank)) g.Clear(Color.White);
+                rec.Recognize(blank, new Rectangle(0, 0, 200, 20));
+            }
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            var runtime = self.Modules.Cast<System.Diagnostics.ProcessModule>()
+                .Where(m => m.ModuleName.ToLowerInvariant() is "msvcp140.dll" or "msvcp140_1.dll" or "vcruntime140.dll" or "vcruntime140_1.dll")
+                .Select(m => m.FileName).ToArray();
+            File.WriteAllText(args[1], System.Text.Json.JsonSerializer.Serialize(new { loaded = rec is not null, error = PaddleRec.LoadError, runtime }));
+            return;
+        }
+
         // --send-test <name> <text> [--image <file>]... [--file <file>]... [--image-first] [--send]: one recipient through the
         // same code as POST /send. Dry-run (puts the text in and clears it, opens the image window and cancels
         // it) unless --send is given. Text "" sends only the images.

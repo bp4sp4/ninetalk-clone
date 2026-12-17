@@ -51,9 +51,11 @@ const STUDENTS = {
   ],
   staff2: [course(20, 201, "타담당학생", 1, "사회복지학개론")],
 };
+// Everybody who paid, with the last four digits of the phone: the students above and one who is not in a class now.
+const payersOf = (staff) => [...new Map(STUDENTS[staff].map((c) => [c.studentId, [c.studentId, c.name, String(900 + c.studentId)]])).values(), [staff === "staff1" ? 190 : 290, "옛학생", ""]];
 const attended = [[7, 1], [12, 2], [13, 1]];
 
-let fail = null; // GET /mock?fail=500|garbage|slow|revoked|draft, /mock?stale=90 (minutes since the last sync)
+let fail = null; // GET /mock?fail=500|garbage|slow|revoked|draft|payers, /mock?stale=90 (minutes since the last sync)
 let stale = 3;
 let calls = 0;
 const drafts = [];
@@ -91,6 +93,7 @@ createServer((req, res) => {
     return json(200, {
       ok: true, api: 1, now: new Date().toISOString(), syncedAt: new Date(Date.now() - stale * 60_000).toISOString(),
       manager: { id: MANAGERS[staff], name: staff }, semesters, weeks, courses, attended: attended.filter(([id]) => courses.some((c) => c.id === id)),
+      ...(fail !== "payers" && { payers: payersOf(staff) }), // an office from before 2026-12-17 does not send them
     });
   });
 }).listen(PORT, "127.0.0.1", () => console.log(`mock office on http://localhost:${PORT}`));

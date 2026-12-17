@@ -41,7 +41,13 @@ sealed class PaddleRec : IDisposable
     {
         var dir = Path.Combine(AppContext.BaseDirectory, "Models", "korean");
         try { return new PaddleRec(dir); }
-        catch (Exception ex) { LoadError = ex.Message; return null; }
+        catch (Exception ex)
+        {
+            // The outer message is only "The type initializer for ... threw an exception"; the cause is inside.
+            var cause = ex.GetBaseException();
+            LoadError = $"{cause.GetType().Name}: {cause.Message}";
+            return null;
+        }
     }
 
     public string Describe() => $"PaddleOCR korean rec: input height {height}, classes {classes.Length}";

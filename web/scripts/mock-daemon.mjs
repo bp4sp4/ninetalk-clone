@@ -23,6 +23,12 @@ const ROWS = [
   { name: "7`도윤", uncertain: true },
   { name: "기하은", uncertain: true },
   { name: "NguyBn Van An", uncertain: true },
+  // Named the way the staff do; mock-office.mjs has these as students who paid (or nearly, see web/lib/payers.ts).
+  { name: "등사복)이예시 1003 고졸 당근" },
+  { name: "등사복)박응시 1004 4년제 소개" },
+  { name: "등사목)최미0믈 1005 대졸 당근", uncertain: true },
+  { name: "등사복)정출석 7777 대졸" },
+  { name: "등보육)남남남 1006 고졸 이예시" },
   { name: null },
   { name: null },
   { name: null },
@@ -170,6 +176,8 @@ createServer(async (req, res) => {
         // Optional fields; null / 0 when the read was stopped or failed before the end, like the real daemon.
         kakao_friend_count: state.summary?.expected ?? null,
         unreadable_count: state.summary?.unreadable ?? 0,
+        // MOCK_DAEMON_OCR=poor: like a Windows PC where the good text recognizer did not start.
+        ocr_precise: process.env.MOCK_DAEMON_OCR !== "poor",
       });
     }
     send(res, origin, 404, { ok: false, error: "not found" });
