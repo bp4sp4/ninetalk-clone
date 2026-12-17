@@ -148,7 +148,7 @@ sealed class QtKakao
 
     // ---- reading what is on screen -----------------------------------------
 
-    /// <summary>One thing on screen. Class: without QML's "_QMLTYPE_12" at the end.</summary>
+    /// <summary>One thing on screen. Class: see <see cref="QtRows.QmlName"/>.</summary>
     public readonly record struct Item(AutomationElement Element, string Class, string Name, ControlType Type, Rectangle Box, bool Shown, bool IsPassword);
 
     public AutomationElement Root() => AutomationElement.FromHandle(Main);
@@ -162,6 +162,7 @@ sealed class QtKakao
         var wanted = new CacheRequest();
         wanted.Add(AutomationElement.NameProperty);
         wanted.Add(AutomationElement.ClassNameProperty);
+        wanted.Add(AutomationElement.AutomationIdProperty);
         wanted.Add(AutomationElement.ControlTypeProperty);
         wanted.Add(AutomationElement.BoundingRectangleProperty);
         wanted.Add(AutomationElement.IsOffscreenProperty);
@@ -180,9 +181,7 @@ sealed class QtKakao
     static Item ToItem(AutomationElement element)
     {
         var info = element.Cached;
-        var name = info.ClassName ?? "";
-        int suffix = name.IndexOf("_QML", StringComparison.Ordinal);
-        return new Item(element, suffix < 0 ? name : name[..suffix], info.Name ?? "", info.ControlType, ToRectangle(info.BoundingRectangle), !info.IsOffscreen, info.IsPassword);
+        return new Item(element, QtRows.QmlName(info.ClassName, info.AutomationId), info.Name ?? "", info.ControlType, ToRectangle(info.BoundingRectangle), !info.IsOffscreen, info.IsPassword);
     }
 
     static Rectangle ToRectangle(System.Windows.Rect box) =>

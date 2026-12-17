@@ -58,7 +58,7 @@ static class QtFriendReader
 
     // ---- getting to the list -----------------------------------------------
 
-    static QtKakao.Item? FindList(QtKakao kakao) =>
+    internal static QtKakao.Item? FindList(QtKakao kakao) =>
         kakao.Shown(ControlType.List).Where(item => item.Class.StartsWith("ContactList", StringComparison.Ordinal)).Select(item => (QtKakao.Item?)item).FirstOrDefault();
 
     /// <summary>The left bar's button. The chat tab has tabs of its own with the same names, further on.</summary>
@@ -89,21 +89,40 @@ static class QtFriendReader
         throw new InvalidOperationException("카카오톡 친구 탭으로 바꾸지 못했습니다.");
     }
 
-    /// <summary>The button that opens the search, and closes it when it is open.</summary>
+    /// <summary>The button that opens the search: the upper one, an open search has another with the same name in its row.</summary>
     internal static QtKakao.Item? SearchButton(QtKakao kakao) =>
-        kakao.Shown(ControlType.Button).Where(item => item.Name is "통합검색 Ctrl+F" or "Search Ctrl+F").Select(item => (QtKakao.Item?)item).FirstOrDefault();
+        kakao.Shown(ControlType.Button).Where(item => item.Name is "통합검색" or "통합검색 Ctrl+F" or "Search" or "Search Ctrl+F")
+            .OrderBy(item => item.Box.Top).Select(item => (QtKakao.Item?)item).FirstOrDefault();
+
+    /// <summary>The box an open search is typed in.</summary>
+    internal static QtKakao.Item? SearchField(QtKakao kakao) =>
+        kakao.Shown(ControlType.Edit).Where(item => item.Class.StartsWith("TextField", StringComparison.Ordinal)).Select(item => (QtKakao.Item?)item).FirstOrDefault();
+
+    /// <summary>
+    /// What closes an open search: the cross to the right of its box. The window's own close button has the same name,
+    /// so only one in the same row counts. Without a cross (26.10) the button that opened it closes it.
+    /// </summary>
+    static QtKakao.Item? SearchCloser(QtKakao kakao)
+    {
+        if (SearchField(kakao) is not { } field) return null;
+        int middle = field.Box.Top + field.Box.Height / 2;
+        var cross = kakao.Shown(ControlType.Button)
+            .Where(item => item.Name is "닫기" or "Close" && item.Box.Left >= field.Box.Right && item.Box.Top <= middle && item.Box.Bottom >= middle)
+            .Select(item => (QtKakao.Item?)item).FirstOrDefault();
+        return cross ?? SearchButton(kakao);
+    }
 
     /// <summary>An open search shows its results in place of the list.</summary>
     internal static async Task CloseSearchAsync(QtKakao kakao, CancellationToken ct)
     {
-        bool Open() => kakao.Shown(ControlType.Edit).Any(item => item.Class.StartsWith("TextField", StringComparison.Ordinal));
+        bool Open() => SearchField(kakao) is not null;
         if (!Open()) return;
-        if (SearchButton(kakao) is { } button) kakao.Click(button.Box);
+        if (SearchCloser(kakao) is { } button) kakao.Click(button.Box);
         for (int i = 0; i < 16 && Open(); i++)
         {
             await Task.Delay(200, ct);
             // The click did not arrive: pressed the way a screen reader does.
-            if (i == 7 && Open() && SearchButton(kakao) is { } again && again.Element.TryGetCurrentPattern(InvokePattern.Pattern, out var press))
+            if (i == 7 && SearchCloser(kakao) is { } again && again.Element.TryGetCurrentPattern(InvokePattern.Pattern, out var press))
                 ((InvokePattern)press).Invoke();
         }
         if (Open()) throw new InvalidOperationException("카카오톡 검색창이 열려 있습니다. 검색창을 닫고 다시 시도해 주세요.");

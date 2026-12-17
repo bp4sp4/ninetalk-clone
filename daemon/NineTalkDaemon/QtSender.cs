@@ -100,19 +100,17 @@ sealed class QtSender(QtKakao start, Action<string> log)
 
     // ---- finding the friend ------------------------------------------------
 
-    AutomationElement? SearchField() =>
-        kakao.Shown(ControlType.Edit).FirstOrDefault(item => item.Class.StartsWith("TextField", StringComparison.Ordinal)).Element;
-
     async Task<AutomationElement> OpenSearchAsync()
     {
         await QtFriendReader.CloseSearchAsync(kakao, Never);
-        if (QtFriendReader.SearchButton(kakao) is null) await QtFriendReader.OpenFriendTabAsync(kakao, Never);
+        // On the chat tab the same button searches the chats.
+        if (QtFriendReader.FindList(kakao) is null) await QtFriendReader.OpenFriendTabAsync(kakao, Never);
         var button = QtFriendReader.SearchButton(kakao) ?? throw new InvalidOperationException("카카오톡 검색 단추를 찾지 못했습니다.");
         kakao.Click(button.Box);
         for (int i = 0; i < 25; i++)
         {
             await Task.Delay(150);
-            if (SearchField() is { } field) return field;
+            if (QtFriendReader.SearchField(kakao) is { } field) return field.Element;
             if (i == 10 && QtFriendReader.SearchButton(kakao) is { } again) Press(again.Element);
         }
         throw new InvalidOperationException("카카오톡 검색창을 열지 못했습니다.");
@@ -198,7 +196,7 @@ sealed class QtSender(QtKakao start, Action<string> log)
         {
             friends |= rows.Any(found => found.Row.IsFriend);
             var last = rows[^1];
-            bool over = friends && !last.Row.IsFriend && !last.Row.IsHeader;
+            bool over = friends && !last.Row.Kind.StartsWith("Contact", StringComparison.Ordinal); // chats follow
             if (over || last.Box.Bottom + last.Box.Height <= last.View.Bottom) break;
             if (++pages > 40) throw new InvalidOperationException("검색 결과가 너무 많아 끝까지 보지 못했습니다.");
             var next = await ScrollAsync(rows, -240);
@@ -210,7 +208,8 @@ sealed class QtSender(QtKakao start, Action<string> log)
                 if (!all.Any(seen => seen.Kind == row.Kind && seen.Text == row.Text && Math.Abs(seen.Top - row.Top) <= row.Height / 3)) all.Add(row);
             rows = next;
         }
-        int people = QtRows.People(all.OrderBy(row => row.Top).ToList(), row => IsMatch(row, name));
+        // Two rows are two people, even if it were one friend listed twice: nothing is sent when it is not clear to whom.
+        int people = all.Count(row => IsMatch(row, name));
         if (people != 1) return (people, rows);
         for (; pages > -5 && Matches(rows, name).Count == 0; pages--) rows = await ScrollAsync(rows, 240);
         return (people, rows);

@@ -11,8 +11,9 @@ readonly record struct QtRow(string Kind, string Text, int Top, int Height)
     public int Bottom => Top + Height;
     public bool IsHeader => Kind.StartsWith("ContactSectionHeader", StringComparison.Ordinal);
     public bool IsMe => Kind.StartsWith("ContactMe", StringComparison.Ordinal);
-    /// <summary>A friend, not a heading, the user's own profile or a chat (search results list those too).</summary>
-    public bool IsFriend => Kind.StartsWith("Contact", StringComparison.Ordinal) && !IsHeader && !IsMe;
+    /// <summary>A friend, not a heading, the user's own profile, a group or a chat (search results list those too).</summary>
+    public bool IsFriend => Kind.StartsWith("Contact", StringComparison.Ordinal) && !IsHeader && !IsMe
+        && !Kind.StartsWith("ContactGroup", StringComparison.Ordinal);
 }
 
 /// <summary>Compares two looks at a scrolling list. No Windows calls, so it can be tested anywhere.</summary>
@@ -20,6 +21,18 @@ static class QtRows
 {
     /// <summary>Rows this close are in the same place: a look can be taken while the list still glides.</summary>
     public const int Near = 3;
+
+    /// <summary>
+    /// The QML class of something in a window, without the "_QMLTYPE_12" at its end. The class name can be
+    /// empty (PowerShell saw it so on 26.11); the automation id then is the path to it: "QApplication.MainWindow_QMLTYPE_97.….ContactList_QMLTYPE_155".
+    /// </summary>
+    public static string QmlName(string? className, string? automationId)
+    {
+        var name = string.IsNullOrEmpty(className) ? automationId ?? "" : className;
+        name = name[(name.LastIndexOf('.') + 1)..];
+        int suffix = name.IndexOf("_QML", StringComparison.Ordinal);
+        return suffix < 0 ? name : name[..suffix];
+    }
 
     /// <summary>
     /// How far the rows moved between two looks (negative: scrolled down), or null when the looks share no row.
@@ -45,23 +58,6 @@ static class QtRows
         return best?.Delta;
     }
 
-    /// <summary>
-    /// How many people the matching rows stand for (all rows, top first). A favourite is listed twice, among the
-    /// favourites and among all friends: exactly two equal rows, the first under the
-    /// favourites heading and the second under a later one, are one person. Anything
-    /// else counts as several, so that nothing is sent when it is not clear to whom.
-    /// </summary>
-    public static int People(IReadOnlyList<QtRow> rows, Func<QtRow, bool> isMatch)
-    {
-        var at = Enumerable.Range(0, rows.Count).Where(i => isMatch(rows[i])).ToList();
-        if (at.Count != 2) return at.Count;
-        var heading = rows.Take(at[0]).LastOrDefault(row => row.IsHeader).Text?.Trim() ?? "";
-        bool favourite = (heading.StartsWith("즐겨찾기", StringComparison.Ordinal) || heading.StartsWith("Favorite", StringComparison.OrdinalIgnoreCase))
-            && rows[at[0]].Kind == rows[at[1]].Kind && rows[at[0]].Text == rows[at[1]].Text
-            && rows.Skip(at[0] + 1).Take(at[1] - at[0] - 1).Any(row => row.IsHeader);
-        return favourite ? 1 : at.Count;
-    }
-
     /// <summary>False when a look has a hole between two rows: KakaoTalk was still building them.</summary>
     public static bool Whole(IReadOnlyList<QtRow> rows, int gap)
     {
@@ -78,7 +74,7 @@ static class QtRows
 /// <summary>Collects the friends from look after look at the list, each row once. No Windows calls.</summary>
 sealed class QtFriendWalk(Action<FriendName> onName, Action<string> log, int gap)
 {
-    // "친구 433", "친구, 433"; not "생일인 친구" or "친구의 생일".
+    // "친구 433", "친구, 433명, 확장됨"; not "생일인 친구" or "친구의 생일".
     static readonly Regex FriendsHeader = new(@"^(친구|Friends)(?=$|[\s,\d(])[^\d]*(?<count>\d[\d,]*)?", RegexOptions.Compiled);
 
     int doneTop, doneHeight;
@@ -136,7 +132,7 @@ sealed class QtFriendWalk(Action<FriendName> onName, Action<string> log, int gap
             }
             return;
         }
-        if (!inFriends || row.IsMe) return;
+        if (!inFriends || !row.IsFriend) return;
         var name = NameOf(row.Text);
         if (name.Length == 0) { Unreadable++; return; }
         Total++;
