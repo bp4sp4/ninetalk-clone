@@ -206,7 +206,8 @@ static class FriendListReader
         return sb.ToString();
     }
 
-    public static async Task<ReadSummary> ReadAsync(KakaoWindow kakao, Action<FriendName> onName, CancellationToken ct, Action<string> log)
+    /// <param name="then">Runs after the whole list was read, while the friend tab is still open.</param>
+    public static async Task<ReadSummary> ReadAsync(KakaoWindow kakao, Action<FriendName> onName, Func<ReadSummary, Task> then, CancellationToken ct, Action<string> log)
     {
         var debugDir = Environment.GetEnvironmentVariable("NINETALK_DEBUG_DIR");
         if (!string.IsNullOrEmpty(debugDir)) Directory.CreateDirectory(debugDir);
@@ -231,6 +232,12 @@ static class FriendListReader
                 if (!kakao.FriendTabSelected) throw new InvalidOperationException("카카오톡 친구 탭으로 바꾸지 못했습니다.");
             }
 
+            // A search left open (by a run that was cut off) would be read instead of the friend list.
+            if (kakao.FriendSearchEdit != IntPtr.Zero && Native.TextLength(kakao.FriendSearchEdit) > 0)
+            {
+                KakaoSender.CloseSearch(kakao, s);
+                await Task.Delay(400, ct);
+            }
             await ScrollToTopAsync(kakao, ct);
 
             for (int pageNo = 0; pageNo < MaxPages; pageNo++)
@@ -254,7 +261,9 @@ static class FriendListReader
                 // The names were read meanwhile. Never less than 50 ms: that work may have held up KakaoTalk's own scrolling.
                 await Task.Delay(Math.Max(50, ScrollMs - (int)sinceScroll.ElapsedMilliseconds), ct);
             }
-            return session.Finish();
+            var summary = session.Finish();
+            await then(summary);
+            return summary;
         }
         finally
         {
@@ -413,9 +422,6 @@ static class FriendListReader
     /// <summary>False when names are read with Windows OCR, which misreads KakaoTalk's small bold Hangul (복 → 목).</summary>
     public static bool Precise => Paddle is not null;
 
-    /// <summary>Below this mean character confidence a PaddleOCR reading is marked uncertain.</summary>
-    const float PaddleMinConfidence = 0.85f;
-
     /// <summary>
     /// Reads the names beside the given avatars. Uses the PaddleOCR Korean model when it is installed
     /// (Models/korean), otherwise Windows OCR. NINETALK_OCR=windows forces Windows OCR, and
@@ -434,30 +440,44 @@ static class FriendListReader
         {
             var box = NameBox(page, bands[i], nameLeft);
             if (box is null) { results.Add((null, "[이름 글자 없음]")); continue; }
-            var (text, confidence) = paddle.Recognize(page.Image, TightenRight(page, box.Value));
-            var debug = $"[paddle {confidence:F2}]" + (compare is null ? "" : $" windows: {compare[i].name?.Name ?? "-"}");
-            results.Add(text.Length == 0
-                ? (null, debug)
-                : (new FriendName(text, Uncertain: confidence < PaddleMinConfidence), debug));
+            var guess = ReadName(paddle, page, box.Value);
+            var debug = $"[{(guess is null ? "-" : string.Join(" / ", guess.Candidates))}]" + (compare is null ? "" : $" windows: {compare[i].name?.Name ?? "-"}");
+            results.Add(guess is null ? (null, debug) : (new FriendName(guess.First, Uncertain: !guess.Sure) { Guess = guess }, debug));
         }
         return results;
     }
 
-    /// <summary>
-    /// Cuts the empty space right of the name (the recognizer reads a long blank tail as noise), keeping
-    /// a margin. Any non-background pixel counts, so coloured emoji in a name stay inside.
-    /// </summary>
-    static Rectangle TightenRight(Page page, Rectangle box)
+    /// <summary>How much blank space is put left of and above and below the name for each reading, in pixels: the
+    /// recognizer misreads other names with each, so together they show what is doubtful.</summary>
+    static readonly (int Left, int Above)[] Margins = { (4, 1), (0, 3), (8, 3) };
+    const int MarginRight = 8;
+
+    /// <summary>Reads the name in a box three times. Any non-background pixel counts as ink, so coloured emoji stay in.</summary>
+    static NameGuess? ReadName(PaddleRec paddle, Page page, Rectangle box)
     {
-        int lastInk = box.Left;
-        for (int y = Math.Max(0, box.Top); y < Math.Min(page.Height, box.Bottom); y++)
+        box = Rectangle.Intersect(box, new Rectangle(0, 0, page.Width, page.Height));
+        // The row's own background: it can be grey under the mouse.
+        bool Ink(int x, int y) => !Near(page.Pixels[y * page.Width + x], page.Pixels[y * page.Width + 4], 65);
+        bool InkColumn(int x) => Enumerable.Range(box.Top, box.Height).Any(y => Ink(x, y));
+        bool InkRow(int y) => Enumerable.Range(box.Left, box.Width).Any(x => Ink(x, y));
+        var columns = Enumerable.Range(box.Left, box.Width).Select(InkColumn).ToArray();
+        var rows = Enumerable.Range(box.Top, box.Height).Where(InkRow).ToList();
+        int first = Array.IndexOf(columns, true), last = Array.LastIndexOf(columns, true);
+        if (first < 0 || rows.Count == 0) return null;
+        var name = Rectangle.FromLTRB(box.Left + first, rows[0], box.Left + last + 1, rows[^1] + 1);
+
+        var runs = new List<IReadOnlyList<Letter>>();
+        foreach (var (left, above) in Margins)
         {
-            int bg = page.Pixels[y * page.Width + 4];
-            for (int x = box.Right - 1; x > lastInk; x--)
-                if (!Near(page.Pixels[y * page.Width + x], bg, 40)) { lastInk = x; break; }
+            using var line = new Bitmap(left + name.Width + MarginRight, name.Height + above * 2, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(line))
+            {
+                g.Clear(Color.FromArgb(page.Pixels[name.Top * page.Width + 4]));
+                g.DrawImage(page.Image, new Rectangle(left, above, name.Width, name.Height), name, GraphicsUnit.Pixel);
+            }
+            runs.Add(paddle.Recognize(line, new Rectangle(Point.Empty, line.Size)).Select(l => l with { X = l.X - left }).ToList());
         }
-        int margin = (int)(8 * page.Scale);
-        return Rectangle.FromLTRB(box.Left, box.Top, Math.Min(box.Right, lastInk + margin), box.Bottom);
+        return NameReading.Decide(runs, columns[first..(last + 1)], name.Height);
     }
 
     /// <summary>
@@ -631,8 +651,12 @@ static class FriendListReader
         && Math.Abs((a & 255) - (b & 255)) <= tolerance;
 }
 
-/// <summary>A friend name read by OCR. Uncertain when the zoom levels did not all agree.</summary>
-public sealed record FriendName(string Name, bool Uncertain);
+/// <summary>A friend's name. Uncertain: read by OCR and neither read without a doubt nor found by KakaoTalk's search.</summary>
+public sealed record FriendName(string Name, bool Uncertain)
+{
+    /// <summary>What else it may be; null when it was not read by the PaddleOCR model.</summary>
+    internal NameGuess? Guess { get; init; }
+}
 
 /// <summary>Counts from one read. Expected is the number in KakaoTalk's "친구 N" header, when it was read.</summary>
 public sealed record ReadSummary(int Read, int? Expected, int Unreadable, int Uncertain);

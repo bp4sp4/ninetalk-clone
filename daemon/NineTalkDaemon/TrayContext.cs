@@ -27,7 +27,8 @@ sealed class TrayContext : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("친구 읽기 중단", null, (_, _) => sync.Stop());
         menu.Items.Add("발송 중단", null, (_, _) => sender.Stop());
-        menu.Items.Add("종료", null, (_, _) => ExitThread());
+        // The app starts it again a moment later (desktop/main.js).
+        menu.Items.Add(parent is null ? "종료" : "PC 프로그램 다시 시작", null, (_, _) => ExitByHand());
 
         icon = new NotifyIcon
         {
@@ -75,13 +76,13 @@ sealed class TrayContext : ApplicationContext
 
     void RefreshStatus()
     {
-        var (status, count, _, _) = sync.Status();
+        var (status, count, checking, _, _) = sync.Status();
         if (sender.IsRunning) (status, count) = ("SendMessage", sender.Processed);
         var label = status switch
         {
             "SendMessage" => $"발송 중 ({count}명 처리)",
             "Ready" => "카카오톡 준비됨",
-            "GetKaoFriends" => $"친구 읽는 중 ({count}명)",
+            "GetKaoFriends" => checking is int n ? $"이름 확인 중 ({n}/{count}명)" : $"친구 읽는 중 ({count}명)",
             "NotRunning" => "카카오톡 꺼짐",
             "LoggedOut" => "카카오톡 로그아웃",
             "Locked" => "카카오톡 잠금",
@@ -92,11 +93,21 @@ sealed class TrayContext : ApplicationContext
         icon.Text = $"한평생톡 - {label}";
     }
 
+    /// <summary>Not in the middle of a message: whether it went out could not be told afterwards.</summary>
+    void ExitByHand()
+    {
+        if (sender.IsRunning)
+            MessageBox.Show("지금 메시지를 보내는 중입니다.\n'발송 중단'을 누르고 보내던 사람까지 끝난 뒤에 다시 눌러 주세요.", "한평생톡", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        else ExitThread();
+    }
+
     protected override void ExitThreadCore()
     {
         timer.Stop();
         sync.Stop();
         sender.Stop();
+        // Gives the friend read a moment to empty KakaoTalk's search box. The app waits 3 s for this program.
+        SpinWait.SpinUntil(() => !sync.IsRunning, 2000);
         server?.Dispose();
         icon.Visible = false;
         icon.Dispose();

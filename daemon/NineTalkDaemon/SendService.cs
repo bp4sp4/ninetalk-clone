@@ -93,11 +93,14 @@ sealed class SendService
     /// <summary>Starts a job. Returns null when started, otherwise the status that prevents it.</summary>
     public string? TryStart(long id, List<Recipient> recipients, Settings settings, bool dryRun = false, Attachments? attachments = null)
     {
+        lock (FriendSync.Starting)
         lock (gate)
         {
             if (running is not null) return "SendMessage";
             if (OtherBusy?.Invoke() == true) return "GetKaoFriends";
-            var kakaoState = KakaoWindow.Detect(out var kakao);
+            var (kakaoState, _) = AnyKakao.Detect(out var kakao, out var qt, fresh: true);
+            // Read, but not yet sent through (QtKakao): refused before anything is typed.
+            if (kakaoState == KakaoState.Ready && qt is not null) return "NewKakaoNoSend";
             if (kakaoState != KakaoState.Ready || kakao is null) return kakaoState.ToString();
 
             var cts = new CancellationTokenSource();
@@ -186,6 +189,8 @@ sealed class SendService
                 string? error;
                 if (!kakao.Ready) error = "kakao_not_ready";
                 else if (string.IsNullOrWhiteSpace(r.Text) && attachments.Count == 0) error = "send_failed"; // nothing to send
+                // "김민수" and "김 민수" in one job: a chat's title is compared without spaces, so it could be either's.
+                else if (recipients.Any(other => other.Name != r.Name && KakaoNames.Same(other.Name, r.Name))) error = "duplicate_name";
                 else
                 {
                     try

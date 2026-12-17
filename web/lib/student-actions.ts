@@ -111,33 +111,37 @@ export async function draftText(reason: Reason, wish: Wish, current: string): Pr
   }
 }
 
-/** A job with each student's own text, as shown and edited on the page. It is sent from 발송 내역 after a confirm. */
+/** A job with each person's own text, as shown and edited on the page. studentId below zero: a registered friend (its id) who is not a student. It is sent from 발송 내역 after a confirm. */
 export async function createStudentJob(form: FormData): Promise<ActionResult> {
   const user = await requireUser();
   let people: { studentId: number; text: string }[];
   try {
     people = JSON.parse(String(form.get("people") ?? "[]"));
   } catch {
-    return { ok: false, error: "받는 학생 정보가 올바르지 않습니다." };
+    return { ok: false, error: "받는 사람 정보가 올바르지 않습니다." };
   }
   const { files, problem } = filesOf(form);
   if (problem) return { ok: false, error: problem };
-  if (!Array.isArray(people) || people.length === 0) return { ok: false, error: "받는 학생을 한 명 이상 고르세요." };
-  if (new Set(people.map((person) => person?.studentId)).size !== people.length) return { ok: false, error: "같은 학생이 두 번 들어 있습니다." };
+  if (!Array.isArray(people) || people.length === 0) return { ok: false, error: "받는 사람을 한 명 이상 고르세요." };
+  if (new Set(people.map((person) => person?.studentId)).size !== people.length) return { ok: false, error: "같은 사람이 두 번 들어 있습니다." };
 
   const links = studentLinks();
-  const recipients: { name: string; text: string }[] = [];
+  const recipients: { name: string; text: string; friendId?: number }[] = [];
   for (const person of people) {
-    const name = isStudent(person?.studentId) ? links.get(person.studentId) : undefined;
+    const guest = Number.isInteger(person?.studentId) && person.studentId < 0;
+    const name = guest
+      ? (db.prepare("SELECT name FROM friends WHERE id = ? AND user_id = ?").get(-person.studentId, user.id) as { name: string } | undefined)?.name
+      : isStudent(person?.studentId) ? links.get(person.studentId) : undefined;
     const text = typeof person?.text === "string" ? person.text.trim() : "";
-    if (!name) return { ok: false, error: "카톡 이름이 연결되지 않은 학생이 있습니다." };
+    if (!name) return { ok: false, error: guest ? "카톡 친구 목록이 바뀌었습니다. 새로고침한 뒤 다시 골라 주세요." : "카톡 이름이 연결되지 않은 학생이 있습니다." };
+    if (recipients.some((recipient) => recipient.name === name)) return { ok: false, error: `카톡 친구 ‘${name}’이(가) 두 번 들어 있습니다.` };
     if (!text && files.length === 0) return { ok: false, error: `${name}님에게 보낼 문구가 비어 있습니다.` };
     if (text.length > MAX_TEXT) return { ok: false, error: `${name}님 문구가 ${MAX_TEXT}자를 넘습니다.` };
     const left = [...TOKENS, CARE_START, CARE_END].filter((token) => text.includes(token));
     if (left.length > 0) return { ok: false, error: `${name}님 문구에 채워지지 않은 표시가 남아 있습니다: ${left.join(" ")}` };
     const blank = blankLeft(text);
     if (blank) return { ok: false, error: `${name}님 문구에 아직 채우지 않은 자리(${blank})가 있습니다.` };
-    recipients.push({ name, text });
+    recipients.push({ name, text, friendId: guest ? -person.studentId : undefined });
   }
 
   // Files first: a job must never exist without the files it was made with.

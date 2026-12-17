@@ -12,7 +12,7 @@ namespace NineTalkDaemon;
 sealed class HttpServer : IDisposable
 {
     public const int Port = 47301;
-    public const string Version = "0.1.12";
+    public const string Version = "0.1.13";
 
     static readonly JsonSerializerOptions Json = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -88,9 +88,9 @@ sealed class HttpServer : IDisposable
                         await Send(res, origin, 200, new { status = "SendMessage", version = Version, images = true, files = true, current_sent_order = sender.Processed, last_error = (string?)null });
                         break;
                     }
-                    var (status, count, error, account) = sync.Status();
+                    var (status, count, checking, error, account) = sync.Status();
                     // images / files: this PC program can send images and other files (POST /send "images", "files").
-                    await Send(res, origin, 200, new { status, version = Version, images = true, files = true, kakao_account = account, current_sync_cnt = count, last_error = error });
+                    await Send(res, origin, 200, new { status, version = Version, images = true, files = true, kakao_account = account, current_sync_cnt = count, current_check_cnt = checking, last_error = error });
                     break;
 
                 case ("POST", "/send"):
@@ -129,7 +129,7 @@ sealed class HttpServer : IDisposable
                     break;
 
                 case ("GET", "/friends"):
-                    var (friends, summary) = sync.Result();
+                    var (friends, summary, notChecked) = sync.Result();
                     await Send(res, origin, 200, new
                     {
                         friend_list = friends.Select(f => new { name = f.Name, ocr_uncertain = f.Uncertain }),
@@ -138,8 +138,11 @@ sealed class HttpServer : IDisposable
                         // kakao_friend_count = "친구 N" in KakaoTalk, unreadable_count = rows whose name OCR missed.
                         kakao_friend_count = summary?.Expected,
                         unreadable_count = summary?.Unreadable ?? 0,
+                        // Names not looked up in KakaoTalk's search, because that was stopped or could not be done.
+                        unchecked_count = notChecked,
                         // False: the PaddleOCR model did not load, so names were read with Windows OCR and are often wrong.
-                        ocr_precise = FriendListReader.Precise,
+                        // The new KakaoTalk gives the names as text, so no model is needed there.
+                        ocr_precise = sync.Exact || FriendListReader.Precise,
                     });
                     break;
 

@@ -19,6 +19,10 @@ static class KakaoNames
 
     const string MarkStart = "[#] ", MarkEnd = " [#]";
 
+    /// <summary>Whether a chat's title is this friend's name, spaces aside.</summary>
+    public static bool Same(string title, string name) =>
+        string.Concat(title.Where(c => !char.IsWhiteSpace(c))) == string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
+
     /// <summary>The class name the program itself chose, without Sandboxie's prefix.</summary>
     public static string BaseClass(string className) =>
         Renamed.Match(className) is { Success: true } match ? match.Groups["name"].Value : className;
@@ -88,17 +92,18 @@ static class ChatPick
     public static Seen? Choose(IReadOnlyList<Seen> windows, string name, int elapsedMs)
     {
         foreach (var w in windows)
-            if (w.IsNew && w.HasInput && w.Title == name) return w;
+            if (w.IsNew && w.HasInput && KakaoNames.Same(w.Title, name)) return w;
         if (elapsedMs < SettleMs) return null;
         foreach (var w in windows)
-            if (w.IsNew && w.Title == name) return w;
+            if (w.IsNew && KakaoNames.Same(w.Title, name)) return w;
         bool last = elapsedMs >= GiveUpMs;
         foreach (var w in windows)
             if (w.IsNew && w.HasInput) return last ? w : null;
         // Something else opened, or another chat was brought forward: that was KakaoTalk's answer, not this one.
-        if (windows.Any(w => w.IsNew || (w.InFront && !w.WasInFront && w.Title != name))) return null;
-        var open = windows.Where(w => !w.IsNew && w.HasInput && w.Title == name).ToList();
-        return open.Count == 1 && open[0].InFront && (last || !open[0].WasInFront) ? open[0] : null;
+        if (windows.Any(w => w.IsNew || (w.InFront && !w.WasInFront && !KakaoNames.Same(w.Title, name)))) return null;
+        var open = windows.Where(w => !w.IsNew && w.HasInput && KakaoNames.Same(w.Title, name)).ToList();
+        // One that was in front all along shows nothing but its title: then the spaces must agree, too.
+        return open.Count == 1 && open[0].InFront && (!open[0].WasInFront || last && open[0].Title == name) ? open[0] : null;
     }
 }
 

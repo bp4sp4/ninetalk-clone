@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { findPayer, friendsOfStudents } from "../lib/payers.ts";
+import { callName, findPayer, friendsOfStudents } from "../lib/payers.ts";
 import { parseSnapshot } from "../lib/sd/types.ts";
 
 const payers = [
@@ -83,4 +83,22 @@ test("payers from the office; a broken or missing list does not break the studen
   assert.deepEqual(parseSnapshot({ ...body, payers: [[1, " 홍길동 ", "1234"], [2, "김민준", ""]] })!.payers, [{ id: 1, name: "홍길동", last4: "1234" }, { id: 2, name: "김민준", last4: "" }]);
   assert.equal(parseSnapshot({ ...body, payers: [[1]] })!.payers, null);
   assert.equal(parseSnapshot({ ...body, payers: "x" })!.payers, null);
+});
+
+test("what a friend is called in a text", () => {
+  for (const [kakaoName, name] of [
+    ["등사복)홍길동 1234 고졸 당근", "홍길동"],
+    ["[사복] 홍길동1234", "홍길동"],
+    ["ㄱ홍길동 팀장님", "홍길동 팀장"],
+    ["ㅎ 홍길동", "홍길동"],
+    ["홍길동(친구)", "홍길동"],
+    ["홍길동 어머니 1234", "홍길동 어머니"],
+    ["홍길동님", "홍길동"],
+    ["홍길동", "홍길동"],
+    ["Kim Lee", "Kim Lee"],
+    ["♥엄마♥", "엄마"],
+    ["1234", "1234"],
+    ["ㅋㅋ", "ㅋㅋ"],
+    ["님", "님"],
+  ]) assert.equal(callName(kakaoName), name, kakaoName);
 });

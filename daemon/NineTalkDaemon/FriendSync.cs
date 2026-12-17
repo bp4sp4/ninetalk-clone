@@ -8,11 +8,15 @@ sealed class FriendSync
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NineTalkDaemon", "last-sync.log");
 
     readonly object gate = new();
+    /// <summary>Held while a read or a send is started: each asks whether the other runs, so never both at once.</summary>
+    internal static readonly object Starting = new();
     CancellationTokenSource? running;
     int count;
     List<FriendName> result = new();
     ReadSummary? summary;
     string? lastError;
+    bool exact;
+    int? checkedCount;
 
     public event Action<string>? Log;
 
@@ -22,29 +26,36 @@ sealed class FriendSync
     public bool IsRunning { get { lock (gate) return running is not null; } }
 
     /// <summary>account: see <see cref="KakaoWindow.Account"/>; null while reading.</summary>
-    public (string status, int count, string? error, string? account) Status()
+    /// <param name="checking">How many names were looked up so far; null while the list itself is read.</param>
+    public (string status, int count, int? checking, string? error, string? account) Status()
     {
         lock (gate)
         {
-            if (running is not null) return ("GetKaoFriends", count, null, null);
+            if (running is not null) return ("GetKaoFriends", count, checkedCount, null, null);
         }
-        return (KakaoWindow.Detect(out var kakao).ToString(), count, lastError, kakao?.Account);
+        var (state, account) = AnyKakao.Detect(out _, out _);
+        return (state.ToString(), count, null, lastError, account);
     }
 
-    public (List<FriendName> friends, ReadSummary? summary) Result()
+    /// <summary>The last read got the names as text (the new KakaoTalk), not by recognizing pictures.</summary>
+    public bool Exact { get { lock (gate) return exact; } }
+
+    /// <summary>notChecked: names not looked up in KakaoTalk's search (the reading or the check was cut short).</summary>
+    public (List<FriendName> friends, ReadSummary? summary, int notChecked) Result()
     {
-        lock (gate) return (new List<FriendName>(result), summary);
+        lock (gate) return (new List<FriendName>(result), summary, exact ? 0 : result.Count - (checkedCount ?? 0));
     }
 
     /// <summary>Starts a read. Returns null when started, otherwise the status that prevents it.</summary>
     public string? TryStart(string keyword)
     {
+        lock (Starting)
         lock (gate)
         {
             if (running is not null) return "GetKaoFriends";
             if (OtherBusy?.Invoke() == true) return "SendMessage";
-            var state = KakaoWindow.Detect(out var kakao);
-            if (state != KakaoState.Ready || kakao is null) return state.ToString();
+            var (state, _) = AnyKakao.Detect(out var kakao, out var qt, fresh: true);
+            if (state != KakaoState.Ready || (kakao is null && qt is null)) return state.ToString();
 
             var cts = new CancellationTokenSource();
             running = cts;
@@ -52,7 +63,9 @@ sealed class FriendSync
             result = new List<FriendName>();
             summary = null;
             lastError = null;
-            _ = Task.Run(() => Run(kakao, keyword, cts));
+            checkedCount = null;
+            exact = qt is not null;
+            _ = Task.Run(() => Run(kakao, qt, keyword, cts));
             return null;
         }
     }
@@ -62,7 +75,9 @@ sealed class FriendSync
         lock (gate) running?.Cancel();
     }
 
-    async Task Run(KakaoWindow kakao, string keyword, CancellationTokenSource cts)
+    static string Plain(string name) => string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
+
+    async Task Run(KakaoWindow? kakao, QtKakao? qt, string keyword, CancellationTokenSource cts)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
         using var file = new StreamWriter(LogPath, append: false) { AutoFlush = true };
@@ -76,20 +91,46 @@ sealed class FriendSync
         Write(keyword.Length == 0 ? "친구 목록 읽기 시작" : $"친구 검색 '{keyword}' 시작");
         try
         {
-            if (FriendListReader.Precise) Write("글자 인식: 정밀 (PaddleOCR)");
+            if (qt is not null) Write("새 카카오톡: 이름을 글자 그대로 읽음");
+            else if (FriendListReader.Precise) Write("글자 인식: 정밀 (PaddleOCR)");
             else
             {
                 var reason = PaddleRec.LoadError is string error ? $"정밀 인식을 켜지 못함: {error}" : "NINETALK_OCR=windows";
                 Write($"글자 인식: 예비 (Windows OCR), {reason}");
                 ErrorLog.Add("친구 불러오기", $"예비 글자 인식으로 읽음, {reason}");
             }
-            var done = await FriendListReader.ReadAsync(kakao, friend =>
+            void Add(FriendName friend)
             {
                 // Start-search keeps only names containing the keyword. Filtering here instead of typing
                 // into KakaoTalk's search box means the daemon never puts focus on a box where Enter opens a chat.
-                if (keyword.Length > 0 && !friend.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return;
+                if (keyword.Length > 0 && !(friend.Guess?.Candidates ?? new[] { friend.Name }).Any(name => Plain(name).Contains(Plain(keyword), StringComparison.OrdinalIgnoreCase))) return;
                 lock (gate) { result.Add(friend); count = result.Count; }
-            }, cts.Token, Write);
+            }
+            var done = qt is not null
+                ? await QtFriendReader.ReadAsync(qt, Add, cts.Token, Write)
+                : await FriendListReader.ReadAsync(kakao!, Add, CheckAsync, cts.Token, Write);
+
+            async Task CheckAsync(ReadSummary read)
+            {
+                List<FriendName> names;
+                lock (gate)
+                {
+                    (summary, checkedCount) = (read, 0);
+                    names = new List<FriendName>(result);
+                }
+                Write($"카카오톡 검색으로 이름 {names.Count}개 확인 시작");
+                try
+                {
+                    await FriendNameCheck.RunAsync(kakao!, names,
+                        (i, name) => { lock (gate) result[i] = name; }, n => { lock (gate) checkedCount = n; }, Write, cts.Token);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // What was read still stands; the names not looked up keep the doubts of the reading.
+                    Write("이름 확인이 멈춤: " + ex.Message);
+                    ErrorLog.Add("친구 불러오기", "이름 확인이 멈춤: " + ex.Message);
+                }
+            }
             lock (gate) summary = done;
             Write($"친구 {count}명 읽음, {clock.Elapsed.TotalSeconds:F0}초 걸림");
             if (done.Unreadable > 0 || done.Expected is int shown && done.Read + done.Unreadable < shown)

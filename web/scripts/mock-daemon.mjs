@@ -128,6 +128,7 @@ createServer(async (req, res) => {
         images: TAKES_FILES,
         files: TAKES_FILES,
         current_sync_cnt: state.syncCount,
+        current_check_cnt: null,
         current_sent_order: state.status === "SendMessage" ? sendJob.results.length : undefined,
         last_error: state.status === "GetKaoFriends" ? null : state.lastError,
       });

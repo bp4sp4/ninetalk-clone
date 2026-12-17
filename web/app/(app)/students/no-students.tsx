@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
 import { reloadStudents } from "@/lib/student-actions";
@@ -18,6 +19,9 @@ export function NoStudents({ reason }: { reason: string }) {
         <button type="button" className="btn btn-primary btn-big" disabled={pending} onClick={() => run(reloadStudents)}>
           {pending ? "확인하는 중…" : "다시 확인"}
         </button>
+        <Link href="/compose" className="btn w-full">
+          SD와 상관없이 카톡 친구에게 보내기
+        </Link>
       </div>
     </div>
   );
