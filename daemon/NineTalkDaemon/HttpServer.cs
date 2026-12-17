@@ -138,6 +138,8 @@ sealed class HttpServer : IDisposable
                         // kakao_friend_count = "친구 N" in KakaoTalk, unreadable_count = rows whose name OCR missed.
                         kakao_friend_count = summary?.Expected,
                         unreadable_count = summary?.Unreadable ?? 0,
+                        // False: the PaddleOCR model did not load, so names were read with Windows OCR and are often wrong.
+                        ocr_precise = FriendListReader.Precise,
                     });
                     break;
 

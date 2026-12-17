@@ -59,7 +59,7 @@ npm run dist:mac           # dist/HanpyeongsaengTok-<버전>-mac-arm64.dmg (안�
 
 ## Windows 설치 파일 만들기 (Windows PC에서)
 
-필요한 것: Node.js 22.13 이상, .NET 8 SDK.
+필요한 것: Node.js 22.13 이상, .NET 8 SDK, Visual Studio Build Tools 의 C++ 도구(이름 인식에 필요한 Visual C++ 런타임을 설치 파일에 넣습니다).
 
 ```bash
 npm install

@@ -1,3 +1,5 @@
+import type { Payer } from "../payers";
+
 // The students as the office sends them (it reads them from the SD site), checked and joined into one row per course.
 
 export type Semester = {
@@ -30,7 +32,7 @@ export type Course = {
 };
 
 /** now: the office's clock when it answered; syncedAt: when the office last got the list from the SD site (both ms). */
-export type Snapshot = { now: number; syncedAt: number; managerId: number; manager: string; courses: Course[] };
+export type Snapshot = { now: number; syncedAt: number; managerId: number; manager: string; courses: Course[]; /** Everybody of this manager who paid, also before or after these semesters; null: the office did not say. */ payers: Payer[] | null };
 
 /** 074003 제출 완료, 074004 채점 완료; same test as the SD site's student list. */
 const EXAM_TAKEN = new Set(["074003", "074004"]);
@@ -66,6 +68,16 @@ const list = (value: unknown): unknown[] => {
   if (!Array.isArray(value)) throw new ShapeError("list");
   return value;
 };
+
+/** Only for finding friends, so a list that is missing or broken is left out instead of refusing the students. */
+function parsePayers(value: unknown): Payer[] | null {
+  if (!Array.isArray(value)) return null;
+  const payers = value.flatMap((item) => {
+    const [id, name, last4] = Array.isArray(item) ? item : [];
+    return typeof id === "number" && text(name) ? [{ id, name: text(name), last4: /^\d{4}$/.test(text(last4)) ? text(last4) : "" }] : [];
+  });
+  return payers.length === value.length ? payers : null;
+}
 
 /** Returns null when the answer is not the expected shape: a half-read list must never be used for sending. */
 export function parseSnapshot(body: unknown): Snapshot | null {
@@ -127,7 +139,7 @@ export function parseSnapshot(body: unknown): Snapshot | null {
     });
 
     if (!isObject(body.manager)) return null;
-    return { now: instant(body.now), syncedAt: instant(body.syncedAt), managerId: num(body.manager.id), manager: text(body.manager.name), courses };
+    return { now: instant(body.now), syncedAt: instant(body.syncedAt), managerId: num(body.manager.id), manager: text(body.manager.name), courses, payers: parsePayers(body.payers) };
   } catch (error) {
     if (error instanceof ShapeError) return null;
     throw error;

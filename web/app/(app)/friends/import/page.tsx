@@ -2,11 +2,13 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { PageHeader, PanelSkeleton } from "@/components/page-header";
 import { getFriends, getGroups } from "@/lib/data";
+import { freshPayers } from "@/lib/students";
 import { KakaoImport } from "./kakao-import";
 
 async function ImportPanel() {
   const [friends, groups] = await Promise.all([getFriends(), getGroups()]);
-  return <KakaoImport existingNames={[...new Set(friends.map((friend) => friend.name))]} groups={groups} />;
+  const paid = await freshPayers();
+  return <KakaoImport existingNames={[...new Set(friends.map((friend) => friend.name))]} groups={groups} paid={paid} />;
 }
 
 export default function FriendImportPage() {

@@ -50,6 +50,7 @@ async function StudentsPanel() {
       stale={snapshotProblem(snapshot) !== ""}
       groups={groupsOn(snapshot.courses, localMinute(now))} // from all weeks: the ones that closed are left out above
       friendNames={friends.map((friend) => friend.name)}
+      payers={snapshot.payers ?? []}
       templates={rules.map((rule) => ({ label: RULE_INFO[rule.kind].label, text: rule.text }))}
       manager={snapshot.manager}
       syncedAt={snapshot.syncedAt}

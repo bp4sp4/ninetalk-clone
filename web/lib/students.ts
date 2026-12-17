@@ -3,6 +3,7 @@ import "server-only";
 import { MAYBE_SENT } from "./daemon";
 import { db, getSetting, setSetting, transaction } from "./db";
 import { fetchStudents, OFFICE_ORIGIN, OfficeError, TOKEN_MARK } from "./office";
+import type { Payer } from "./payers";
 import { parseSnapshot, type Snapshot } from "./sd/types";
 
 export type StoredSnapshot = Snapshot & { fetchedAt: number };
@@ -78,6 +79,20 @@ export function refreshSnapshot(): Promise<StoredSnapshot> {
   })().finally(() => {
     store.ninetalkLoading = null;
   }));
+}
+
+/** The office gets new payments every 10 minutes; nothing else asks it again while no notice is on. */
+const PAYERS_AGE_MS = 10 * 60_000;
+const PAYERS_WAIT_MS = 8_000;
+
+/** Who paid, asked again when the list is old; what is known when the office is slow. undefined: this PC has no office. */
+export async function freshPayers(): Promise<Payer[] | null | undefined> {
+  if (!OFFICE_ORIGIN) return undefined;
+  const stored = currentSnapshot();
+  if (!stored?.payers || Date.now() - stored.fetchedAt > PAYERS_AGE_MS) {
+    await Promise.race([refreshSnapshot().catch(() => null), new Promise((resolve) => setTimeout(resolve, PAYERS_WAIT_MS))]);
+  }
+  return currentSnapshot()?.payers ?? null;
 }
 
 /** student id -> KakaoTalk friend name */

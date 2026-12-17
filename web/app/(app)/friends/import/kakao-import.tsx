@@ -15,6 +15,7 @@ import {
   startFriendSync,
   stopFriendSync,
 } from "@/lib/daemon";
+import { findPayer, type Payer, type PayerMatch } from "@/lib/payers";
 
 const POLL_MS = 700;
 
@@ -23,9 +24,21 @@ type Phase = "checking" | "offline" | "idle" | "syncing" | "review";
 // key: the name as the PC program read it; name: what will be registered (the user can correct OCR misreads).
 type Candidate = { key: string; name: string; kakaoCount: number; uncertain: boolean; registered: boolean };
 
-type ReadSummary = { total: number | null; read: number; unreadable: number; keyword: string | null };
+/** Found by the name as corrected, or else as read: a row does not leave the list while its name is being typed. */
+const payerOf = (item: Pick<Candidate, "key" | "name">, payers: Payer[]) => findPayer(item.name, payers) ?? findPayer(item.key, payers);
 
-export function KakaoImport({ existingNames, groups }: { existingNames: string[]; groups: Group[] }) {
+/**
+ * Preselected: new, unambiguous and read with confidence, and not somebody who only may be a student. Nobody when the
+ * poor recognizer read them: it gets names wrong without noticing.
+ */
+const preselected = (item: Candidate, payers: Payer[], precise: boolean) =>
+  precise && !item.registered && item.kakaoCount === 1 && !item.uncertain && !["number", "misread"].includes(findPayer(item.key, payers)?.how ?? "");
+
+type ReadSummary = { total: number | null; read: number; unreadable: number; keyword: string | null; precise: boolean };
+
+/** paid: this staff member's students who paid on the SD site; null: the office did not send them, undefined: no office. */
+export function KakaoImport({ existingNames, groups, paid }: { existingNames: string[]; groups: Group[]; paid?: Payer[] | null }) {
+  const payers = useMemo(() => paid ?? [], [paid]);
   const { pending, notice, setNotice, run } = useAction();
 
   const [phase, setPhase] = useState<Phase>("checking");
@@ -38,6 +51,8 @@ export function KakaoImport({ existingNames, groups }: { existingNames: string[]
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [showRegistered, setShowRegistered] = useState(false);
   const [uncertainOnly, setUncertainOnly] = useState(false);
+  const [onlyPayers, setOnlyPayers] = useState(true);
+  const paidOnly = onlyPayers && payers.length > 0;
   const [filter, setFilter] = useState("");
   const [senderType, setSenderType] = useState<SenderType>("Honorific");
   const [groupId, setGroupId] = useState("");
@@ -76,9 +91,9 @@ export function KakaoImport({ existingNames, groups }: { existingNames: string[]
         read: result.friend_list.length,
         unreadable: result.unreadable_count ?? 0,
         keyword: syncKeyword,
+        precise: result.ocr_precise !== false,
       });
-      // Preselect only names that are new, unambiguous and read with confidence.
-      setSelected(new Set(list.filter((item) => !item.registered && item.kakaoCount === 1 && !item.uncertain).map((item) => item.key)));
+      setSelected(new Set(list.filter((item) => preselected(item, payers, result.ocr_precise !== false)).map((item) => item.key)));
       setUncertainOnly(false);
       setFilter("");
       setPhase("review");
@@ -86,7 +101,7 @@ export function KakaoImport({ existingNames, groups }: { existingNames: string[]
       setNotice({ tone: "error", text: "불러온 친구 목록을 받지 못했습니다. PC 프로그램을 확인해 주세요." });
       setPhase("idle");
     }
-  }, [existing, syncKeyword, setNotice]);
+  }, [existing, payers, syncKeyword, setNotice]);
 
   // While syncing, follow the PC program's progress until it returns to Ready.
   useEffect(() => {
@@ -164,19 +179,30 @@ export function KakaoImport({ existingNames, groups }: { existingNames: string[]
   }, [candidates]);
   const sameNameCount = (item: Candidate) => nameCounts.get(item.name.trim()) ?? 0;
 
+  const payerMatches = useMemo(() => new Map(candidates.map((item) => [item.key, payerOf(item, payers)])), [candidates, payers]);
+  // With "결제한 학생만" on, everybody else is out: not shown, not counted, not registered.
+  const scoped = paidOnly ? candidates.filter((item) => payerMatches.get(item.key)) : candidates;
+  // By name and number: one person can have two accounts on the SD site.
+  const personOf = (payer: Payer) => `${payer.name} ${payer.last4}`;
+  const foundPayers = new Set([...payerMatches.values()].flatMap((match) => (match?.how === "sure" || match?.how === "name" ? [personOf(match.payer)] : [])));
+  const doubtfulCount = [...payerMatches.values()].filter((match) => match?.how === "number" || match?.how === "misread").length;
+  // A search or a read that was stopped does not tell who is missing.
+  const readAll = summary !== null && !summary.keyword && summary.total !== null;
+  const lostPayers = payers.filter((payer) => !foundPayers.has(personOf(payer)));
+
   // Search within what was read: the name as read and as corrected, ignoring spaces and case
   // (KakaoTalk names can also arrive as decomposed Hangul, so both sides are composed first).
   const query = searchKey(filter);
   const matchesFilter = (item: Candidate) => !query || searchKey(item.name).includes(query) || searchKey(item.key).includes(query);
-  const visible = candidates.filter(
-    (item) => (showRegistered || !item.registered) && (!uncertainOnly || item.uncertain) && matchesFilter(item),
+  const uncertainCount = scoped.filter((item) => item.uncertain && !item.registered).length;
+  const visible = scoped.filter(
+    (item) => (showRegistered || !item.registered) && (!uncertainOnly || uncertainCount === 0 || item.uncertain) && matchesFilter(item),
   );
-  const selectedHidden = [...selected].filter((key) => !visible.some((item) => item.key === key)).length;
-  const newCount = candidates.filter((item) => !item.registered).length;
-  const duplicateCount = candidates.filter((item) => sameNameCount(item) > 1).length;
-  const uncertainCount = candidates.filter((item) => item.uncertain && !item.registered).length;
+  const selectedHidden = scoped.filter((item) => selected.has(item.key) && !visible.includes(item)).length;
+  const newCount = scoped.filter((item) => !item.registered).length;
+  const duplicateCount = scoped.filter((item) => sameNameCount(item) > 1).length;
   const selectedNames = [
-    ...new Set(candidates.filter((item) => selected.has(item.key)).map((item) => item.name.trim()).filter(Boolean)),
+    ...new Set(scoped.filter((item) => selected.has(item.key)).map((item) => item.name.trim()).filter(Boolean)),
   ];
   const allVisibleSelected = visible.length > 0 && visible.every((item) => selected.has(item.key));
 
@@ -193,13 +219,15 @@ export function KakaoImport({ existingNames, groups }: { existingNames: string[]
     // Fixing a name counts as reviewing it, so pick it up (or drop it if the field was cleared).
     if (!name.trim()) setSelectedKey(key, false);
     else if (name !== key) setSelectedKey(key, !existing.has(name.trim()));
+    else setSelectedKey(key, candidates.some((item) => item.key === key && preselected(item, payers, summary?.precise !== false))); // put back
   };
 
   const importSelected = () =>
     run(
       () => addFriends(selectedNames, senderType, groupId ? Number(groupId) : undefined),
       () => {
-        setCandidates((list) => list.map((item) => (selected.has(item.key) ? { ...item, registered: true } : item)));
+        const done = new Set(scoped.filter((item) => selected.has(item.key)).map((item) => item.key));
+        setCandidates((list) => list.map((item) => (done.has(item.key) ? { ...item, registered: true } : item)));
         setSelected(new Set());
       },
     );
@@ -274,9 +302,36 @@ export function KakaoImport({ existingNames, groups }: { existingNames: string[]
         <section className="card">
           {summary && <ReadSummaryBar summary={summary} />}
 
+          {paid !== undefined && payers.length === 0 && (
+            <p className="border-b border-border bg-warn-soft px-4 py-2 text-xs text-warn">
+              {paid === null ? "SD에서 결제한 학생 명단을 아직 받지 못해" : "SD에서 결제한 담당 학생이 아직 없어"} 카톡 친구를 모두 보여 드립니다.
+            </p>
+          )}
+          {payers.length > 0 && (
+            <div className="border-b border-border px-4 py-3 text-sm">
+              <label className="flex w-fit cursor-pointer items-center gap-2 font-medium">
+                <input type="checkbox" checked={paidOnly} onChange={(event) => setOnlyPayers(event.target.checked)} />
+                SD에서 결제한 학생만 보기
+              </label>
+              {readAll && (
+                <p className="mt-1 text-xs text-muted">
+                  결제한 담당 학생 {payers.length}명 중 {payers.length - lostPayers.length}명을 카톡 친구에서 찾았습니다.
+                  {doubtfulCount > 0 && ` 이름이나 번호가 조금 다른 ${doubtfulCount}명은 확인해 주세요.`}
+                </p>
+              )}
+              {readAll && lostPayers.length > 0 && (
+                <details className="mt-1 text-xs text-muted">
+                  <summary className="cursor-pointer">찾지 못한 학생 {lostPayers.length}명 보기</summary>
+                  <p className="mt-1 max-h-24 overflow-y-auto">{lostPayers.map((payer) => `${payer.name}${payer.last4 && ` ${payer.last4}`}`).join(", ")}</p>
+                  <p className="mt-1">카톡 친구 이름에 학생 이름이 그대로 들어 있어야 찾을 수 있습니다.</p>
+                </details>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-3 border-b border-border p-4 text-sm">
             <p>
-              불러온 이름 <strong>{candidates.length}개</strong> · 새로운 친구 <strong>{newCount}명</strong>
+              {paidOnly ? "결제한 학생" : "불러온 이름"} <strong>{scoped.length}{paidOnly ? "명" : "개"}</strong> · 새로운 친구 <strong>{newCount}명</strong>
               {uncertainCount > 0 && <span className="text-warn"> · 확인 필요 {uncertainCount}명</span>}
               {duplicateCount > 0 && <span className="text-warn"> · 동명이인 {duplicateCount}명</span>}
             </p>
@@ -319,12 +374,9 @@ export function KakaoImport({ existingNames, groups }: { existingNames: string[]
               maxLength={50}
               onChange={(event) => setFilter(event.target.value)}
             />
-            {query && (
-              <span className="text-muted">
-                검색 결과 {visible.length}명
-                {selectedHidden > 0 && ` · 검색에 안 보이는 선택 ${selectedHidden}명도 함께 등록됩니다`}
-              </span>
-            )}
+            <span className="text-muted">
+              {[query && `검색 결과 ${visible.length}명`, selectedHidden > 0 && `지금 안 보이는 선택 ${selectedHidden}명도 함께 등록됩니다`].filter(Boolean).join(" · ")}
+            </span>
           </div>
 
           {visible.length === 0 ? (
@@ -336,7 +388,7 @@ export function KakaoImport({ existingNames, groups }: { existingNames: string[]
                 </>
               ) : (
                 <>
-                  새로 등록할 친구가 없습니다.{" "}
+                  {paidOnly && scoped.length === 0 ? "카톡 친구 중에 SD에서 결제한 학생을 찾지 못했습니다." : "새로 등록할 친구가 없습니다."}{" "}
                   <Link href="/friends" className="text-accent underline">
                     친구 관리로 가기
                   </Link>
@@ -364,6 +416,7 @@ export function KakaoImport({ existingNames, groups }: { existingNames: string[]
                 <CandidateRow
                   key={item.key}
                   item={item}
+                  payer={payerMatches.get(item.key) ?? null}
                   checked={selected.has(item.key)}
                   sameNameCount={sameNameCount(item)}
                   alreadyRegistered={item.registered || existing.has(item.name.trim())}
@@ -402,8 +455,18 @@ function searchKey(text: string) {
   return text.normalize("NFC").replace(/\s+/g, "").toLowerCase();
 }
 
+function PayerTag({ match: { payer, how } }: { match: PayerMatch }) {
+  if (how === "sure") return <span className="rounded bg-ok-soft px-1.5 py-0.5 text-[11px] text-ok">결제한 학생</span>;
+  const why = {
+    name: "결제한 학생과 이름이 같음",
+    number: `이름은 같은데 번호가 다름 (SD ${payer.last4})`,
+    misread: `SD 이름은 ${payer.name}`,
+  }[how];
+  return <span className="rounded bg-warn-soft px-1.5 py-0.5 text-[11px] text-warn">{why}</span>;
+}
+
 function ReadSummaryBar({ summary }: { summary: ReadSummary }) {
-  const { total, read, unreadable, keyword } = summary;
+  const { total, read, unreadable, keyword, precise } = summary;
   // Fewer rows than KakaoTalk's own count (and not explained by unreadable rows): some friends were skipped.
   const missing = !keyword && total !== null ? total - read - unreadable : 0;
   const head = keyword
@@ -417,6 +480,12 @@ function ReadSummaryBar({ summary }: { summary: ReadSummary }) {
         {head}
         {unreadable > 0 && <span className="text-danger">, {unreadable}명은 이름을 읽지 못했습니다</span>}.
       </p>
+      {!precise && (
+        <p className="mt-0.5 text-xs text-danger">
+          이 PC에서 정밀 글자 인식이 켜지지 않아 틀린 이름이 많을 수 있습니다. 등록하지 말고 한평생톡을 껐다가 다시 켠 뒤 불러와 보세요. 그래도 이 말이
+          보이면 관리자에게 알려 주세요.
+        </p>
+      )}
       {missing > 0 && (
         <p className="mt-0.5 text-xs text-danger">
           카카오톡에 표시된 수보다 {missing}명 적게 읽었습니다. 읽는 도중 카카오톡 창이 움직였거나 가려졌을 수 있으니, 카카오톡을 건드리지 말고 다시
@@ -439,6 +508,7 @@ function ReadSummaryBar({ summary }: { summary: ReadSummary }) {
 
 function CandidateRow({
   item,
+  payer,
   checked,
   sameNameCount,
   alreadyRegistered,
@@ -446,6 +516,7 @@ function CandidateRow({
   onRename,
 }: {
   item: Candidate;
+  payer: PayerMatch | null;
   checked: boolean;
   sameNameCount: number;
   alreadyRegistered: boolean;
@@ -458,7 +529,7 @@ function CandidateRow({
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 text-sm hover:bg-fill">
       <input type="checkbox" aria-label={`${item.name || item.key} 선택`} checked={checked} disabled={!item.name.trim()} onChange={(event) => onCheck(event.target.checked)} />
       <input
-        className={`w-48 rounded-md border px-2 py-1 outline-none transition focus:border-foreground/40 focus:bg-surface focus:ring-2 focus:ring-foreground/10 ${
+        className={`w-72 max-w-full rounded-md border px-2 py-1 outline-none transition focus:border-foreground/40 focus:bg-surface focus:ring-2 focus:ring-foreground/10 ${
           needsCheck ? "border-transparent bg-warn-soft" : "border-transparent bg-transparent hover:border-border"
         }`}
         aria-label={`${item.key} 이름 고치기`}
@@ -477,6 +548,7 @@ function CandidateRow({
           </button>
         </span>
       )}
+      {payer && <PayerTag match={payer} />}
       {sameNameCount > 1 && (
         <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-800">동명이인 {sameNameCount}</span>
       )}

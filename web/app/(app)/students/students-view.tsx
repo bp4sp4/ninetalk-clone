@@ -8,6 +8,7 @@ import { useConfirm } from "@/components/confirm-sheet";
 import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
 import { CARE_END, CARE_START, careBroken, dayWordProblem, fillTemplate, forStudent, manualMatches, TOKENS, tokenValues, unknownTokens } from "@/lib/auto/rules";
+import { friendsOfStudents, type Payer } from "@/lib/payers";
 import type { Course } from "@/lib/sd/types";
 import type { Wish } from "@/lib/office";
 import { createStudentJob, draftText, linkStudents, reloadStudents, setAllCare, setAutoOff } from "@/lib/student-actions";
@@ -40,6 +41,7 @@ export function StudentsView({
   groups,
   stale,
   friendNames,
+  payers,
   templates,
   common,
   manager,
@@ -53,6 +55,7 @@ export function StudentsView({
   /** The list is too old for automatic sending. */
   stale: boolean;
   friendNames: string[];
+  payers: Payer[];
   templates: { label: string; text: string }[];
   /** Token values that are the same for everybody. */
   common: Partial<Record<string, string>>;
@@ -143,16 +146,7 @@ export function StudentsView({
   const unknown = unknownTokens(template, TOKENS);
   const missing = drafts.filter((draft) => draft.missing.length > 0);
 
-  // Same name on both sides and only one of each: offered for linking, never linked without a look.
-  const matches = useMemo(() => {
-    const count = (names: string[]) => names.reduce((map, name) => map.set(name, (map.get(name) ?? 0) + 1), new Map<string, number>());
-    const inFriends = count(friendNames);
-    const inStudents = count(students.map((student) => student.name));
-    const taken = new Set(students.map((student) => student.kakaoName));
-    return students.filter(
-      (student) => !student.kakaoName && !taken.has(student.name) && inFriends.get(student.name) === 1 && inStudents.get(student.name) === 1,
-    );
-  }, [students, friendNames]);
+  const matches = useMemo(() => friendsOfStudents(students, friendNames, payers), [students, friendNames, payers]);
   const unlinked = students.filter((student) => !student.kakaoName).length;
 
   const toggle = (id: number) =>
@@ -367,12 +361,21 @@ export function StudentsView({
               <p className="font-medium">{unlinked}명은 카톡 이름을 몰라 아직 보낼 수 없어요</p>
               {matches.length > 0 ? (
                 <>
-                  <p className="mt-1 max-h-20 overflow-y-auto text-sm">이름이 같은 카톡 친구가 한 명뿐인 학생: {matches.map((student) => student.name).join(", ")}</p>
+                  {[true, false].map((sure) => {
+                    const names = matches.filter((match) => match.sure === sure).map((match) => match.kakaoName);
+                    return (
+                      names.length > 0 && (
+                        <p key={String(sure)} className="mt-1 max-h-20 overflow-y-auto text-sm">
+                          {sure ? "이름과 전화 뒷자리가 같은 카톡 친구" : "이름만 같은 카톡 친구(본인이 맞는지 봐 주세요)"}: {names.join(", ")}
+                        </p>
+                      )
+                    );
+                  })}
                   <button
                     type="button"
                     className="btn mt-2.5 bg-surface"
                     disabled={pending}
-                    onClick={() => run(() => linkStudents(matches.map((student) => ({ studentId: student.id, kakaoName: student.name }))))}
+                    onClick={() => run(() => linkStudents(matches.map(({ id, kakaoName }) => ({ studentId: id, kakaoName }))))}
                   >
                     {matches.length}명 연결하기
                   </button>

@@ -75,6 +75,13 @@ sealed class FriendSync
         Write(keyword.Length == 0 ? "친구 목록 읽기 시작" : $"친구 검색 '{keyword}' 시작");
         try
         {
+            if (FriendListReader.Precise) Write("글자 인식: 정밀 (PaddleOCR)");
+            else
+            {
+                var reason = PaddleRec.LoadError is string error ? $"정밀 인식을 켜지 못함: {error}" : "NINETALK_OCR=windows";
+                Write($"글자 인식: 예비 (Windows OCR), {reason}");
+                ErrorLog.Add("친구 불러오기", $"예비 글자 인식으로 읽음, {reason}");
+            }
             var done = await FriendListReader.ReadAsync(kakao, friend =>
             {
                 // Start-search keeps only names containing the keyword. Filtering here instead of typing

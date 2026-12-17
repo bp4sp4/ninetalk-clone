@@ -75,7 +75,8 @@ EVA_Window_Dblclk "카카오톡"                ← 메인 창 (트레이로 내
 - 모델: PaddleOCR `korean_PP-OCRv5_mobile_rec` 의 ONNX 변환본(`Models/korean/rec.onnx` 13MB + `dict.txt`, Apache 2.0, 출처 [huggingface.co/monkt/paddleocr-onnx](https://huggingface.co/monkt/paddleocr-onnx) `languages/korean`). 실행은 NuGet `Microsoft.ML.OnnxRuntime`.
 - 글자 **인식 모델만** 씁니다. 이름 줄의 위치는 데몬이 이미 픽셀로 찾으므로(진한 글씨 줄 + 오른쪽 빈칸 잘라냄) PaddleOCR의 글자 영역 검출 모델은 필요 없습니다.
 - 입력: 이름 줄을 높이 48로 늘려 BGR, `[-1, 1]` 정규화. 출력은 CTC 탐욕 디코딩(0 = blank, 사전 + 공백). 글자 평균 확신도가 0.85 미만이면 `ocr_uncertain`.
-- `Models/korean` 이 없거나 모델을 못 읽으면 예전 Windows OCR 경로로 돌아갑니다. 강제로 쓰려면 `NINETALK_OCR=windows`, 두 엔진을 같이 돌려 로그에 나란히 남기려면 `NINETALK_OCR_COMPARE=1`.
+- 모델을 돌리는 `onnxruntime.dll` 은 **Visual C++ 런타임**이 있어야 켜집니다. 없는 PC가 많아서 설치 파일에 같이 넣습니다(`desktop/scripts/build-daemon.mjs` 가 exe 옆에 복사하고, `--ocr-check` 로 그 런타임으로 모델이 켜지는지 빌드 때마다 확인, 2026-12-17).
+- `Models/korean` 이 없거나 모델을 못 읽으면 예전 Windows OCR 경로로 돌아갑니다(`복`→`목` 처럼 많이 틀림). 이때 `last-sync.log` 첫머리와 `errors.log` 에 까닭을 적고, `GET /friends` 의 `ocr_precise` 가 `false` 가 되어 웹이 알립니다. 강제로 쓰려면 `NINETALK_OCR=windows`, 두 엔진을 같이 돌려 로그에 나란히 남기려면 `NINETALK_OCR_COMPARE=1`.
 - "친구 N" 헤더 찾기는 계속 Windows OCR을 씁니다(헤더 글자는 잘 읽힘).
 
 ### 동작 순서 (`FriendListReader.cs`)

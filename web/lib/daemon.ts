@@ -48,6 +48,8 @@ export type KakaoFriendList = {
   kakao_friend_count?: number | null;
   /** Friend rows whose name could not be read (left out of friend_list). */
   unreadable_count?: number;
+  /** Windows: false when the good text recognizer did not start, so names were read with a poor one. */
+  ocr_precise?: boolean;
 };
 
 /** States where KakaoTalk (or the PC program's permissions) must be fixed before reading or sending. */
