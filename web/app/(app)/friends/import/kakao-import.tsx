@@ -53,6 +53,10 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
   const [uncertainOnly, setUncertainOnly] = useState(false);
   const [onlyPayers, setOnlyPayers] = useState(true);
   const paidOnly = onlyPayers && payers.length > 0;
+  /** What the user ticked or unticked by hand. With "결제한 학생만" on, a friend who did not pay needs this to be registered. */
+  const [byHand, setByHand] = useState<Map<string, boolean>>(new Map());
+  /** Friends ticked or renamed one by one: found by a search, they stay in the list when it is cleared. */
+  const [touched, setTouched] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState("");
   const [senderType, setSenderType] = useState<SenderType>("Honorific");
   const [groupId, setGroupId] = useState("");
@@ -94,6 +98,8 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
         precise: result.ocr_precise !== false,
       });
       setSelected(new Set(list.filter((item) => preselected(item, payers, result.ocr_precise !== false)).map((item) => item.key)));
+      setByHand(new Map());
+      setTouched(new Set());
       setUncertainOnly(false);
       setFilter("");
       setPhase("review");
@@ -180,8 +186,11 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
   const sameNameCount = (item: Candidate) => nameCounts.get(item.name.trim()) ?? 0;
 
   const payerMatches = useMemo(() => new Map(candidates.map((item) => [item.key, payerOf(item, payers)])), [candidates, payers]);
-  // With "결제한 학생만" on, everybody else is out: not shown, not counted, not registered.
-  const scoped = paidOnly ? candidates.filter((item) => payerMatches.get(item.key)) : candidates;
+  // With "결제한 학생만" on, everybody else is out, not counted and not registered, unless ticked or corrected by hand.
+  // A search shows them, and those the user has touched stay in the list.
+  const unpaid = (item: Candidate) => paidOnly && !payerMatches.get(item.key);
+  const isChecked = (item: Candidate) => selected.has(item.key) && (!unpaid(item) || (byHand.get(item.key) ?? item.name !== item.key));
+  const scoped = candidates.filter((item) => !unpaid(item) || isChecked(item));
   // By name and number: one person can have two accounts on the SD site.
   const personOf = (payer: Payer) => `${payer.name} ${payer.last4}`;
   const foundPayers = new Set([...payerMatches.values()].flatMap((match) => (match?.how === "sure" || match?.how === "name" ? [personOf(match.payer)] : [])));
@@ -195,40 +204,81 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
   const query = searchKey(filter);
   const matchesFilter = (item: Candidate) => !query || searchKey(item.name).includes(query) || searchKey(item.key).includes(query);
   const uncertainCount = scoped.filter((item) => item.uncertain && !item.registered).length;
-  const visible = scoped.filter(
-    (item) => (showRegistered || !item.registered) && (!uncertainOnly || uncertainCount === 0 || item.uncertain) && matchesFilter(item),
+  const searching = query !== "" || Boolean(summary?.keyword);
+  const visible = candidates.filter(
+    (item) =>
+      (searching || !unpaid(item) || touched.has(item.key)) &&
+      (showRegistered || !item.registered) && (!uncertainOnly || uncertainCount === 0 || item.uncertain) && matchesFilter(item),
   );
-  const selectedHidden = scoped.filter((item) => selected.has(item.key) && !visible.includes(item)).length;
+  const uncheckedUnpaid = visible.filter((item) => unpaid(item) && !item.registered && !isChecked(item)).length;
+  const selectedHidden = scoped.filter((item) => isChecked(item) && !visible.includes(item)).length;
+  const pickedCount = scoped.filter(unpaid).length;
   const newCount = scoped.filter((item) => !item.registered).length;
   const duplicateCount = scoped.filter((item) => sameNameCount(item) > 1).length;
-  const selectedNames = [
-    ...new Set(scoped.filter((item) => selected.has(item.key)).map((item) => item.name.trim()).filter(Boolean)),
-  ];
-  const allVisibleSelected = visible.length > 0 && visible.every((item) => selected.has(item.key));
+  const selectedNames = [...new Set(scoped.filter(isChecked).map((item) => item.name.trim()).filter(Boolean))];
+  const tickable = visible.filter((item) => item.name.trim());
+  const allVisibleSelected = tickable.length > 0 && tickable.every(isChecked);
 
-  const setSelectedKey = (key: string, on: boolean) =>
+  let nothing = "새로 등록할 친구가 없습니다.";
+  if (summary?.keyword) nothing = candidates.length === 0 ? `${summary.total === null ? "여기까지 읽은 친구 중에는 " : ""}이 글자가 이름에 들어간 친구가 없습니다.` : "찾은 친구는 이미 등록되어 있습니다.";
+  else if (paidOnly && scoped.length === 0) nothing = "카톡 친구 중에 SD에서 결제한 학생을 찾지 못했습니다.";
+
+  const select = (keys: string[], on: boolean) =>
     setSelected((current) => {
       const next = new Set(current);
-      if (on) next.add(key);
-      else next.delete(key);
+      keys.forEach((key) => (on ? next.add(key) : next.delete(key)));
       return next;
     });
 
+  const touch = (keys: string[]) => setTouched((current) => new Set([...current, ...keys]));
+  const setHand = (keys: string[], on: boolean) => setByHand((current) => new Map([...current, ...keys.map((key) => [key, on] as const)]));
+
+  const tickOne = (key: string, on: boolean) => {
+    select([key], on);
+    setHand([key], on);
+    touch([key]);
+  };
+
+  // Among all friends ("결제한 학생만" off) this picks nobody in particular, so it must not bring them into the paid
+  // students' list: it only takes back what was picked one by one.
+  const tickAll = (items: Candidate[], on: boolean) => {
+    const keys = items.map((item) => item.key);
+    select(keys, on);
+    if (!on) setHand(items.filter((item) => byHand.has(item.key) || item.name !== item.key).map((item) => item.key), false);
+    else if (paidOnly) {
+      setHand(keys, true);
+      touch(keys);
+    }
+  };
+
   const rename = (key: string, name: string) => {
     setCandidates((list) => list.map((item) => (item.key === key ? { ...item, name } : item)));
-    // Fixing a name counts as reviewing it, so pick it up (or drop it if the field was cleared).
-    if (!name.trim()) setSelectedKey(key, false);
-    else if (name !== key) setSelectedKey(key, !existing.has(name.trim()));
-    else setSelectedKey(key, candidates.some((item) => item.key === key && preselected(item, payers, summary?.precise !== false))); // put back
+    touch([key]);
+    const item = candidates.find((one) => one.key === key);
+    if (!item) return;
+    if (!name.trim()) select([key], false);
+    else if (name === key) select([key], byHand.get(key) ?? preselected(item, payers, summary?.precise !== false)); // put back: as it was before
+    else {
+      // Fixing a name counts as reviewing it, so pick it up, also when it was unticked before.
+      select([key], !existing.has(name.trim()));
+      if (byHand.get(key) === false)
+        setByHand((current) => {
+          const next = new Map(current);
+          next.delete(key);
+          return next;
+        });
+    }
   };
 
   const importSelected = () =>
     run(
       () => addFriends(selectedNames, senderType, groupId ? Number(groupId) : undefined),
       () => {
-        const done = new Set(scoped.filter((item) => selected.has(item.key)).map((item) => item.key));
+        const done = new Set(scoped.filter(isChecked).map((item) => item.key));
         setCandidates((list) => list.map((item) => (done.has(item.key) ? { ...item, registered: true } : item)));
         setSelected(new Set());
+        setByHand(new Map());
+        setTouched(new Set());
       },
     );
 
@@ -257,7 +307,8 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
           <section className="card flex flex-col p-5">
             <h2 className="font-bold">친구 전체 불러오기</h2>
             <p className="mt-1 flex-1 text-sm text-muted">
-              친구 탭을 처음부터 끝까지 읽습니다. 친구가 많으면 몇 분 걸릴 수 있고, 그동안 PC 카카오톡을 건드리지 마세요.
+              친구 탭을 처음부터 끝까지 읽습니다. 친구가 많으면 몇 분 걸릴 수 있고, 그동안 PC 카카오톡을 건드리지 마세요. 카카오톡 창을 세로로 길게
+              늘려 두면 더 빨리 끝납니다.
             </p>
             <button type="button" className="btn btn-kakao mt-4" onClick={() => start("Start-all")}>
               전체 불러오기
@@ -265,7 +316,13 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
           </section>
           <section className="card flex flex-col p-5">
             <h2 className="font-bold">이름으로 찾아 불러오기</h2>
-            <p className="mt-1 text-sm text-muted">카카오톡 친구 검색 결과만 가져옵니다.</p>
+            <p className="mt-1 text-sm text-muted">
+              이 글자가 이름에 들어간 친구만 가져옵니다. 걸리는 시간은 전체와 같으니, 한두 명이면{" "}
+              <Link href="/friends" className="text-accent underline">
+                친구 관리
+              </Link>
+              에서 이름을 직접 추가하는 것이 빠릅니다.
+            </p>
             <form
               className="mt-4 flex gap-2"
               onSubmit={(event) => {
@@ -331,7 +388,8 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
 
           <div className="flex flex-wrap items-center gap-3 border-b border-border p-4 text-sm">
             <p>
-              {paidOnly ? "결제한 학생" : "불러온 이름"} <strong>{scoped.length}{paidOnly ? "명" : "개"}</strong> · 새로운 친구 <strong>{newCount}명</strong>
+              {paidOnly ? "결제한 학생" : "불러온 이름"} <strong>{scoped.length - pickedCount}{paidOnly ? "명" : "개"}</strong>
+              {pickedCount > 0 && <> · 직접 고른 친구 <strong>{pickedCount}명</strong></>} · 새로운 친구 <strong>{newCount}명</strong>
               {uncertainCount > 0 && <span className="text-warn"> · 확인 필요 {uncertainCount}명</span>}
               {duplicateCount > 0 && <span className="text-warn"> · 동명이인 {duplicateCount}명</span>}
             </p>
@@ -368,14 +426,14 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
             <input
               type="search"
               className="input max-w-xs"
-              placeholder="불러온 목록에서 이름 검색"
+              placeholder={paidOnly ? "이름 검색 (결제 안 한 친구도)" : "불러온 목록에서 이름 검색"}
               aria-label="불러온 목록에서 이름 검색"
               value={filter}
               maxLength={50}
               onChange={(event) => setFilter(event.target.value)}
             />
             <span className="text-muted">
-              {[query && `검색 결과 ${visible.length}명`, selectedHidden > 0 && `지금 안 보이는 선택 ${selectedHidden}명도 함께 등록됩니다`].filter(Boolean).join(" · ")}
+              {[searching && `검색 결과 ${visible.length}명`, uncheckedUnpaid > 0 && searching && `결제 명단에 없는 친구 ${uncheckedUnpaid}명은 직접 선택해야 등록됩니다`, selectedHidden > 0 && `지금 안 보이는 선택 ${selectedHidden}명도 함께 등록됩니다`].filter(Boolean).join(" · ")}
             </span>
           </div>
 
@@ -384,11 +442,13 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
               {query ? (
                 <>
                   &lsquo;{filter.trim()}&rsquo;(이)가 들어간 이름이 없습니다.
+                  {uncertainOnly && uncertainCount > 0 && " '확인 필요만 보기'가 켜져 있어 다른 친구는 안 보입니다."}
                   {!showRegistered && " 이미 등록한 친구는 '이미 등록한 친구도 보기'를 켜면 보입니다."}
                 </>
               ) : (
                 <>
-                  {paidOnly && scoped.length === 0 ? "카톡 친구 중에 SD에서 결제한 학생을 찾지 못했습니다." : "새로 등록할 친구가 없습니다."}{" "}
+                  {nothing}{" "}
+                  {paidOnly && !searching && "결제하지 않은 친구는 위에서 이름으로 검색해 주세요. "}
                   <Link href="/friends" className="text-accent underline">
                     친구 관리로 가기
                   </Link>
@@ -402,13 +462,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
                   type="checkbox"
                   aria-label="전체 선택"
                   checked={allVisibleSelected}
-                  onChange={() =>
-                    setSelected((current) => {
-                      const next = new Set(current);
-                      visible.forEach((item) => (allVisibleSelected ? next.delete(item.key) : next.add(item.key)));
-                      return next;
-                    })
-                  }
+                  onChange={() => tickAll(tickable, !allVisibleSelected)}
                 />
                 이름 <span className="text-muted/80">(눌러서 고칠 수 있습니다)</span>
               </li>
@@ -417,10 +471,11 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
                   key={item.key}
                   item={item}
                   payer={payerMatches.get(item.key) ?? null}
-                  checked={selected.has(item.key)}
+                  unpaid={unpaid(item)}
+                  checked={isChecked(item)}
                   sameNameCount={sameNameCount(item)}
                   alreadyRegistered={item.registered || existing.has(item.name.trim())}
-                  onCheck={(on) => setSelectedKey(item.key, on)}
+                  onCheck={(on) => tickOne(item.key, on)}
                   onRename={(name) => rename(item.key, name)}
                 />
               ))}
@@ -509,6 +564,7 @@ function ReadSummaryBar({ summary }: { summary: ReadSummary }) {
 function CandidateRow({
   item,
   payer,
+  unpaid,
   checked,
   sameNameCount,
   alreadyRegistered,
@@ -517,6 +573,7 @@ function CandidateRow({
 }: {
   item: Candidate;
   payer: PayerMatch | null;
+  unpaid: boolean;
   checked: boolean;
   sameNameCount: number;
   alreadyRegistered: boolean;
@@ -549,6 +606,7 @@ function CandidateRow({
         </span>
       )}
       {payer && <PayerTag match={payer} />}
+      {unpaid && <span className="rounded bg-fill px-1.5 py-0.5 text-[11px] text-muted">결제 명단에 없음</span>}
       {sameNameCount > 1 && (
         <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-800">동명이인 {sameNameCount}</span>
       )}

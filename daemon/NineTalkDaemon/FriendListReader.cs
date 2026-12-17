@@ -25,7 +25,10 @@ static class FriendListReader
     const int RowPitch = 56;                              // friend rows, with or without a status message
     const int NameLeft = 64;
     const int HeaderMaxLeft = 40, HeaderMaxHeight = 16;
-    const int WheelNotches = 4;                           // ~90px per notch: keeps overlap with a ~580px list
+    const int MinNotches = 2, UsualNotches = 4, MaxNotches = 12, NotchPx = 90; // 4 notches suit a ~580px list
+    const int MinOverlap = 200;                           // what two captures in a row share at least, for FindShift
+    const int SureOverlap = 120;                          // less than this in common is not trusted
+    const int ScrollMs = 200;                             // from a wheel message to the next capture
     const int MaxPages = 3000;
 
     sealed record Band(int Top, int Bottom);
@@ -39,7 +42,8 @@ static class FriendListReader
         public required ulong[] RowHash { get; init; }
         public required bool[] RowInformative { get; init; }
         public required List<Band> Avatars { get; init; }
-        public required List<Header> Headers { get; init; }
+        /// <summary>Null until <see cref="HeadersAsync"/> needs them: OCR of the whole page is the slowest step.</summary>
+        public List<Header>? Headers { get; set; }
         public int Width => Image.Width;
         public int Height => Image.Height;
     }
@@ -50,19 +54,37 @@ static class FriendListReader
     /// friend rows sit on a fixed pitch below the "친구 N" header, so row k is read exactly once from the
     /// first page that shows it whole. Two different friends with the same name are both kept.
     /// </summary>
-    sealed class ReadSession(double scale, Action<FriendName> onName, Action<string> log) : IDisposable
+    /// <param name="scrollOn">
+    /// Scrolls the list on by this many wheel notches. Called before the names on a page are read, so the list
+    /// scrolls while the recognizer works.
+    /// </param>
+    sealed class ReadSession(double scale, Action<FriendName> onName, Action<string> log, Action<int> scrollOn) : IDisposable
     {
         Page? prev;
         int pageNo, offset, nextRow, total, unreadable, uncertain, stuck;
+        int notches = UsualNotches; // of the last scroll
+        double notchPx = NotchPx * scale; // the most one notch has moved the list
+        bool measured; // until then a small step: some PCs scroll much further per notch
         int? firstRow; // list y of the first friend row's avatar top
         int? expected; // count shown in the "친구 N" header
 
         int S(int v) => (int)Math.Round(v * scale);
 
+        /// <summary>
+        /// Scrolls on as far as the next capture still shares a third of the window (at least MinOverlap) with this
+        /// one, so a taller window takes fewer captures.
+        /// </summary>
+        void ScrollOn(int height, int most = MaxNotches)
+        {
+            if (!measured) most = MinNotches;
+            notches = Math.Min(most, Math.Clamp((int)((height - Math.Max(S(MinOverlap), height / 3)) / notchPx), MinNotches, MaxNotches));
+            scrollOn(notches);
+        }
+
         /// <summary>Returns false when there is nothing more to read (all rows read, or the list ended).</summary>
         public async Task<bool> AddPageAsync(Bitmap image)
         {
-            var page = await AnalyzeAsync(image, scale);
+            var page = Analyze(image, scale);
             int? shift = null;
             if (prev is not null)
             {
@@ -70,28 +92,44 @@ static class FriendListReader
                 if (shift == 0)
                 {
                     page.Image.Dispose();
-                    // Fewer rows than KakaoTalk's count: the wheel may just have been missed while it was busy,
-                    // so scroll a few more times before calling it the bottom.
-                    if (expected is int e && nextRow < e && ++stuck <= 3)
+                    // The wheel may only be late: look twice more before anything else. Scrolling at once could move
+                    // the list twice, past rows that were never captured.
+                    if (++stuck % 3 != 0)
                     {
-                        log($"  목록이 안 움직임 ({nextRow}/{e}행), 다시 내려 봄");
+                        await Task.Delay(300);
                         return true;
                     }
-                    return false; // the list did not move: bottom reached
+                    // The wheel may have been missed while KakaoTalk was busy, so scroll again before calling it the
+                    // bottom: once even when all seem read, because the count can be misread too.
+                    int again = nextRow < expected ? 3 : 1;
+                    if (stuck > again * 3) return false; // the list did not move: bottom reached
+                    log($"  목록이 안 움직임 ({nextRow}/{expected?.ToString() ?? "?"}행), 다시 내려 봄");
+                    ScrollOn(prev.Height, UsualNotches);
+                    return true;
                 }
-                stuck = 0;
                 if (shift is null) { page.Image.Dispose(); throw new ShiftLostException(); }
                 offset += shift.Value;
+                // A capture taken in the middle of a scroll shows too small a shift: it never lowers this. After
+                // scrolling again the shift can be of two scrolls, and tells nothing.
+                if (stuck < 3) (notchPx, measured) = (Math.Max(notchPx, (double)shift.Value / notches), true);
+                stuck = 0;
             }
             prev?.Image.Dispose();
             prev = page;
-            log($"page {pageNo++}: shift={shift?.ToString() ?? "-"} offset={offset} avatars={page.Avatars.Count} headers=[{string.Join(", ", page.Headers.Select(h => $"{h.Top}:{h.Text}"))}]");
+            log($"page {pageNo++}: shift={shift?.ToString() ?? "-"} offset={offset} avatars={page.Avatars.Count}");
 
             if (firstRow is null)
             {
-                var header = page.Headers.FirstOrDefault(h => h.IsFriends);
+                var headers = await HeadersAsync(page);
+                log($"  headers=[{string.Join(", ", headers.Select(h => $"{h.Top}:{h.Text}"))}]");
+                var header = headers.FirstOrDefault(h => h.IsFriends);
                 var first = header is null ? null : page.Avatars.FirstOrDefault(a => a.Top > header.Top);
-                if (first is null || first.Bottom > page.Height - 2) return true; // not on screen yet
+                if (first is null || first.Bottom > page.Height - 2)
+                {
+                    // Not on screen yet. In small steps: the header is on several captures, in case OCR misses it on one.
+                    ScrollOn(page.Height, UsualNotches);
+                    return true;
+                }
                 firstRow = offset + first.Top;
                 // "친구 1,234": a thousands separator must not cut the count to 1.
                 var digits = Regex.Match(header!.Text, @"\d[\d,.]*");
@@ -116,7 +154,7 @@ static class FriendListReader
                 if (top + S(AvatarSize) > page.Height - 2) break; // not whole yet: next page
                 bool pastCount = expected is int count && nextRow >= count;
                 // A section header in this slot after the count: the friends section is over.
-                if (pastCount && page.Headers.Any(h => h.Top >= top - S(8) && h.Top < top + S(AvatarSize))) { ended = true; break; }
+                if (pastCount && (await HeadersAsync(page)).Any(h => h.Top >= top - S(8) && h.Top < top + S(AvatarSize))) { ended = true; break; }
                 // A very light profile picture can miss the avatar check; a name in the row still counts.
                 if (!HasAvatar(page, top) && NameBox(page, new Band(top, top + S(AvatarSize)), S(NameLeft)) is null)
                 {
@@ -131,6 +169,7 @@ static class FriendListReader
                 rows.Add((nextRow++, new Band(top, top + S(AvatarSize))));
             }
 
+            if (!ended) ScrollOn(page.Height);
             var names = await ReadNamesAsync(page, rows.Select(r => r.band).ToList(), S(NameLeft));
             for (int i = 0; i < rows.Count; i++)
             {
@@ -160,7 +199,7 @@ static class FriendListReader
     public static async Task<string> ReplayAsync(string dir)
     {
         var sb = new System.Text.StringBuilder();
-        using var session = new ReadSession(1.0, _ => { }, line => sb.AppendLine(line));
+        using var session = new ReadSession(1.0, _ => { }, line => sb.AppendLine(line), _ => { });
         foreach (var file in Directory.GetFiles(dir, "page-*.png").Order())
             if (!await session.AddPageAsync(new Bitmap(file))) break;
         session.Finish();
@@ -176,7 +215,8 @@ static class FriendListReader
 
         bool wasShown = kakao.MainShown, wasIconic = Native.IsIconic(kakao.Main);
         bool wasFriendTab = kakao.FriendTabSelected, wasChatTab = kakao.ChatTabSelected;
-        var session = new ReadSession(s, onName, log);
+        var sinceScroll = System.Diagnostics.Stopwatch.StartNew();
+        var session = new ReadSession(s, onName, log, notches => { Wheel(kakao, -120 * notches); sinceScroll.Restart(); });
         try
         {
             if (!wasShown)
@@ -211,9 +251,8 @@ static class FriendListReader
                     more = await session.AddPageAsync(await CaptureStableAsync(kakao, ct));
                 }
                 if (!more) break;
-
-                Wheel(kakao, -120 * WheelNotches);
-                await Task.Delay(200, ct);
+                // The names were read meanwhile. Never less than 50 ms: that work may have held up KakaoTalk's own scrolling.
+                await Task.Delay(Math.Max(50, ScrollMs - (int)sinceScroll.ElapsedMilliseconds), ct);
             }
             return session.Finish();
         }
@@ -252,7 +291,7 @@ static class FriendListReader
         ulong[]? last = null;
         for (int i = 0; i < 200; i++)
         {
-            Wheel(kakao, 120 * 10);
+            for (int n = 0; n < 5; n++) Wheel(kakao, 120 * 10);
             await Task.Delay(120, ct);
             using var img = await CaptureStableAsync(kakao, ct);
             var hash = RowHashes(Pixels(img), img.Width, img.Height);
@@ -308,7 +347,7 @@ static class FriendListReader
             ? new Point((int)((AvatarRight + 24) * s), (row.Top + row.Bottom) / 2)
             : null;
 
-    static async Task<Page> AnalyzeAsync(Bitmap image, double s)
+    static Page Analyze(Bitmap image, double s)
     {
         int w = image.Width, h = image.Height;
         var px = Pixels(image);
@@ -321,23 +360,29 @@ static class FriendListReader
             informative[y] = differing > 4;
         }
 
-        var avatars = FindAvatars(px, w, h, s);
+        return new Page { Image = image, Scale = s, Pixels = px, RowHash = hashes, RowInformative = informative, Avatars = FindAvatars(px, w, h, s) };
+    }
 
-        // Section headers ("즐겨찾는 친구 11", "친구 428", ...): small text at the left edge, not beside an
-        // avatar, ending in the section's count. The count rule keeps OCR noise from photo avatars and
-        // the captions under "업데이트한 친구" thumbnails from being taken for a header.
+    /// <summary>
+    /// Section headers ("즐겨찾는 친구 11", "친구 428", ...): small text at the left edge, not beside an
+    /// avatar, ending in the section's count. The count rule keeps OCR noise from photo avatars and
+    /// the captions under "업데이트한 친구" thumbnails from being taken for a header.
+    /// </summary>
+    static async Task<List<Header>> HeadersAsync(Page page)
+    {
+        if (page.Headers is not null) return page.Headers;
+        double s = page.Scale;
         var headers = new List<Header>();
-        foreach (var line in await Ocr.RecognizeAsync(image))
+        foreach (var line in await Ocr.RecognizeAsync(page.Image))
         {
             var b = line.Bounds;
             if (b.Left > HeaderMaxLeft * s || b.Height > HeaderMaxHeight * s) continue;
-            if (avatars.Any(a => b.Bottom > a.Top && b.Top < a.Bottom)) continue;
+            if (page.Avatars.Any(a => b.Bottom > a.Top && b.Top < a.Bottom)) continue;
             if (!Regex.IsMatch(line.Text, @"\d+\s*$")) continue;
             headers.Add(new Header(b.Top, line.Text, IsFriendsHeader(line.Text)));
         }
         headers.Sort((a, b) => a.Top.CompareTo(b.Top));
-
-        return new Page { Image = image, Scale = s, Pixels = px, RowHash = hashes, RowInformative = informative, Avatars = avatars, Headers = headers };
+        return page.Headers = headers;
     }
 
     /// <summary>Whether a friend row starts at y: at least a fifth of the avatar box differs from the background.</summary>
@@ -536,7 +581,8 @@ static class FriendListReader
                 compared++;
                 if (cur.RowHash[y] == old.RowHash[y + d]) matched++;
             }
-            if (compared < 20) break;
+            // With little in common, rows of two friends with the same default picture can pass for the same rows.
+            if (compared < 20 || h - d < SureOverlap * cur.Scale) break;
             double ratio = (double)matched / compared;
             if (ratio > bestRatio + 1e-9) { bestRatio = ratio; bestD = d; }
         }
