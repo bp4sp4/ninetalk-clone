@@ -100,8 +100,6 @@ sealed class SendService
             if (OtherBusy?.Invoke() == true) return "GetKaoFriends";
             var (kakaoState, _) = AnyKakao.Detect(out var kakao, out var qt, fresh: true);
             if (kakaoState != KakaoState.Ready || kakao is null && qt is null) return kakaoState.ToString();
-            // Only text goes through the new KakaoTalk so far (QtSender): refused before anything is sent.
-            if (qt is not null && attachments is { Count: > 0 }) return "NewKakaoNoFiles";
 
             var cts = new CancellationTokenSource();
             running = cts;
@@ -127,6 +125,15 @@ sealed class SendService
         return Snapshot().results;
     }
 
+    /// <summary>By the first bytes: KakaoTalk tells a photo from a file by its name. Only these kinds get here (HttpServer.DecodeImages).</summary>
+    static string ImageExtension(byte[] image) => image switch
+    {
+        [0x89, 0x50, ..] => ".png",
+        [0x47, 0x49, ..] => ".gif",
+        [0x42, 0x4D, ..] => ".bmp",
+        _ => ".jpg",
+    };
+
     /// <summary>One of the two KakaoTalks is given: the old one (classic) or the new one (newer).</summary>
     async Task Run(KakaoWindow? classic, QtKakao? newer, List<Recipient> recipients, Settings settings, Attachments attachments, bool dryRun, CancellationTokenSource cts)
     {
@@ -149,7 +156,8 @@ sealed class SendService
                 ErrorLog.Add("발송", msg);
             Log?.Invoke(msg);
         }
-        var qt = newer is null ? null : new QtSender(newer, Write);
+        var job = new SendSession(Write);
+        var qt = newer is null ? null : new QtSender(newer, job);
         var kakao = classic!; // not used when qt is set
         bool wasShown = qt is not null || kakao.MainShown, wasIconic = qt is null && Native.IsIconic(kakao.Main);
         bool wasChatTab = qt is null && kakao.ChatTabSelected;
@@ -168,6 +176,7 @@ sealed class SendService
         // earlier job are removed first (they can hold customers' files).
         var filesDir = Path.Combine(FilesRoot, $"files-{Environment.ProcessId}-{DateTime.Now.Ticks}");
         var filePaths = new List<string>();
+        var photoPaths = new List<string>(); // the new KakaoTalk takes photos through its file window, too
         try
         {
             RemoveFileFolders();
@@ -178,6 +187,14 @@ sealed class SendService
                 var filePath = Path.Combine(dir, attachments.Files[n].Name);
                 File.WriteAllBytes(filePath, attachments.Files[n].Data);
                 filePaths.Add(filePath);
+            }
+            for (int n = 0; qt is not null && n < attachments.Images.Count; n++)
+            {
+                var dir = Path.Combine(filesDir, $"photo{n + 1}");
+                Directory.CreateDirectory(dir);
+                var photoPath = Path.Combine(dir, $"사진{n + 1}{ImageExtension(attachments.Images[n])}");
+                File.WriteAllBytes(photoPath, attachments.Images[n]);
+                photoPaths.Add(photoPath);
             }
 
             if (qt is not null) await qt.BeginAsync(ct);
@@ -190,6 +207,7 @@ sealed class SendService
             for (int i = 0; i < recipients.Count; i++)
             {
                 if (ct.IsCancellationRequested) { finalState = "stopped"; break; }
+                await job.Uploads.MakeRoomAsync(ct);
                 var r = recipients[i];
                 string? error;
                 if (!(qt is null ? kakao.Ready : await qt.ReadyAsync())) error = "kakao_not_ready";
@@ -200,9 +218,10 @@ sealed class SendService
                 {
                     try
                     {
-                        error = qt is not null ? await qt.SendOneAsync(r.Name, r.Text!, dryRun)
+                        error = qt is not null ? await qt.SendOneAsync(r.Name, string.IsNullOrWhiteSpace(r.Text) ? "" : r.Text, photoPaths,
+                            filePaths, attachments.ImageFirst, dryRun)
                             : await KakaoSender.SendOneAsync(kakao, r.Name, string.IsNullOrWhiteSpace(r.Text) ? "" : r.Text, attachments.Images,
-                            filePaths, attachments.ImageFirst, dryRun, m => Write(m), CancellationToken.None);
+                            filePaths, attachments.ImageFirst, dryRun, job, CancellationToken.None);
                     }
                     catch (Exception ex) { Write($"  #{r.Id}: {ex.Message}"); error = "send_failed"; }
                 }
@@ -249,6 +268,13 @@ sealed class SendService
                         restartSkipped = true;
                         continue;
                     }
+                    await job.Uploads.CloseAllAsync();
+                    if (ct.IsCancellationRequested) { finalState = "stopped"; break; }
+                    if (job.Uploads.AnyStuck)
+                    {
+                        Write("닫히지 않은 채팅창이 있어(사진·파일이 아직 올라가는 중일 수 있음) 이번에는 재시작하지 않고 계속 보냄");
+                        continue;
+                    }
                     var restarted = await KakaoRestart.RestartAsync(m => Write(m), kakao);
                     if (restarted is null) { finalState = "failed"; break; } // the rest goes back to the queue
                     kakao = restarted;
@@ -269,6 +295,8 @@ sealed class SendService
         }
         finally
         {
+            // Also after a stop: closing a chat during an upload would drop what was sent already.
+            try { await job.Uploads.CloseAllAsync(); } catch { /* left open */ }
             try
             {
                 qt?.End();
@@ -288,7 +316,7 @@ sealed class SendService
             catch { /* restoring is best effort */ }
             lock (gate) { state = finalState; running = null; }
             Write($"발송 끝: {finalState}");
-            if (filePaths.Count > 0)
+            if (filePaths.Count + photoPaths.Count > 0)
                 _ = Task.Delay(TimeSpan.FromMinutes(5)).ContinueWith(_ =>
                 {
                     // Only this job's folder: a later job may be using its own by then.

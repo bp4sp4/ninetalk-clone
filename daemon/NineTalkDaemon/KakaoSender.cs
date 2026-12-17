@@ -18,8 +18,10 @@ namespace NineTalkDaemon;
 ///    See <see cref="SendPastedAsync"/>. Files after the images, each through KakaoTalk's file window (Ctrl+T
 ///    opens a Windows "열기" dialog; the path goes in, 열기 is pressed; cancelled in dry-run). Pasting a file does
 ///    nothing in KakaoTalk for Windows. See <see cref="SendFileAsync"/>.
-/// 6. The chat window is closed (WM_CLOSE) unless it was already open before. If KakaoTalk asks something
-///    instead (an image still uploading), the chat is left open and the question untouched.
+/// 6. The chat window is closed (WM_CLOSE) unless it was already open before; after images or files only once
+///    their upload had its time, while the next recipients are sent to (<see cref="UploadingChats"/>). If KakaoTalk
+///    asks something instead (an image still uploading), the chat is left open and the question untouched.
+/// The user can work in another program meanwhile: see <see cref="UserWindow"/>.
 ///
 /// Verified on KakaoTalk 26.8: a real message went out through the "전송" button click. Posted Enter keys
 /// do not send, and text set with WM_SETTEXT leaves the button disabled (README, "발송").
@@ -33,8 +35,10 @@ static class KakaoSender
     /// part has gone out a later failure is "partial_sent", so the dashboard does not send it all again.
     /// </summary>
     public static async Task<string?> SendOneAsync(KakaoWindow kakao, string name, string text, IReadOnlyList<byte[]> images,
-        IReadOnlyList<string> filePaths, bool imageFirst, bool dryRun, Action<string> log, CancellationToken ct)
+        IReadOnlyList<string> filePaths, bool imageFirst, bool dryRun, SendSession job, CancellationToken ct)
     {
+        var log = job.Log;
+        job.User.Remember(kakao.ProcessId, kakao.Main);
         var s = Native.GetDpiForWindow(kakao.Main) / 96.0;
         int S(int v) => (int)Math.Round(v * s);
         if (kakao.FriendSearchEdit == IntPtr.Zero || kakao.FriendSearchList == IntPtr.Zero)
@@ -75,9 +79,11 @@ static class KakaoSender
 
             // 2. Open the chat with the single result.
             var (chat, openedByUs) = await OpenChatAsync(kakao, name, s, log, ct);
+            await job.User.GiveBackAsync(chat);
             if (chat == IntPtr.Zero) return "send_failed";
 
-            bool keepOpen = false;
+            bool keepOpen = false, ours = openedByUs;
+            var uploading = DateTime.MinValue; // until when an upload may still run in this chat
             try
             {
                 // 3. Exact title check.
@@ -88,13 +94,16 @@ static class KakaoSender
                 {
                     log($"  채팅방 제목이 이름과 다름 (제목 {title.Length}자, 이름 {name.Length}자)");
                     // It may be a chat the user opened meanwhile: not closed on what they are writing.
-                    if (openedByUs && MessageInput(chat) is var box && box != IntPtr.Zero && Native.TextLength(box) > 0)
+                    if (openedByUs && MessageInput(chat) is var box && box != IntPtr.Zero && Native.TextLength(box) > 0
+                        && SendButtonLit(chat) != false) // the length alone may be of what was sent last
                     {
                         keepOpen = true;
                         log("  그 채팅창에 쓰던 글이 있어 닫지 않음");
                     }
                     return "room_mismatch";
                 }
+                // The same person again in one job: the chat is still open for the last upload.
+                if (job.Uploads.Take(chat) is DateTime until) { ours = true; uploading = until; }
 
                 // The window can show up a moment before its message box is made.
                 var input = await WaitForAsync<IntPtr>(3000, () => MessageInput(chat) is var box && box != IntPtr.Zero ? box : null) ?? IntPtr.Zero;
@@ -183,13 +192,36 @@ static class KakaoSender
                     if (button is not Point click) { PutBack(); return Failed("전송 버튼 없음"); }
 
                     FriendListReader.Click(chat, click.X, click.Y);
+                    bool? lit = true;
                     // Sent = the button went back to grey (KakaoTalk emptied its input). WM_GETTEXTLENGTH is not
                     // used: on a real send it still reported the old text, which once turned a sent message
                     // into send_failed.
-                    for (int i = 0; i < 25; i++)
+                    for (int i = 0; i < 35; i++)
                     {
                         await Task.Delay(200, CancellationToken.None); // never abandon a send half-way
-                        if (FindSendButton(chat) is null) { sentSteps++; return null; }
+                        lit = SendButtonLit(chat);
+                        if (lit == false) { sentSteps++; return null; }
+                        // Minimized by the user: nothing can be seen until it is back.
+                        if (lit is null && Native.IsIconic(chat))
+                        {
+                            Native.ShowWindow(chat, Native.SW_SHOWNOACTIVATE);
+                            await job.User.GiveBackAsync();
+                        }
+                        // The click got lost (the mouse moved over the window just then). The button is lit and the box
+                        // still holds exactly our text, so nothing went out; if the first click is only late, the second
+                        // one meets an empty box and does nothing.
+                        if (i is 8 or 18 && lit == true && InputText.Compare(Native.GetText(input), text) == InputText.Held.Ours
+                            && FindSendButton(chat) is Point again)
+                        {
+                            log("  전송 버튼이 눌리지 않아 다시 누름");
+                            FriendListReader.Click(chat, again.X, again.Y);
+                        }
+                    }
+                    if (lit is null)
+                    {
+                        keepOpen = true;
+                        log("  전송 버튼을 누른 뒤 채팅창을 볼 수 없음 (보냈는지 알 수 없음)");
+                        return "unknown_result";
                     }
                     Native.ClearText(input);
                     return Failed("전송 버튼을 누른 뒤에도 버튼이 활성 상태로 남음");
@@ -197,61 +229,87 @@ static class KakaoSender
 
                 // Images first (each pasted on its own), then files (each through KakaoTalk's file window).
                 var pastes = images.Select(ImagePaste).Concat(filePaths.Select(FileItem)).ToList();
-                var clipboard = images.Count > 0 ? ClipboardImage.Save() : null;
+                int pause = 0; // before the next step
+                var steps = new List<Func<Task<string?>>>();
+                if (!imageFirst && text.Length > 0) steps.Add(TextStep);
+                for (int n = 0; n < pastes.Count; n++)
+                {
+                    var item = pastes[n];
+                    var label = $"{item.What} {pastes.Take(n + 1).Count(p => p.What == item.What)}";
+                    steps.Add(async () =>
+                    {
+                        var (problem, unsure) = item.FilePath is null
+                            ? await SendPastedAsync(kakao, chat, input, item, dryRun, job)
+                            : await SendFileAsync(kakao, chat, input, item, dryRun, job);
+                        await job.User.GiveBackAsync();
+                        if (problem is not null && unsure)
+                        {
+                            // Whether it went out is unknown (a window left over, or a file with no window):
+                            // it must not be offered for sending again.
+                            log($"  {label}: {problem} (보냈는지 알 수 없음)");
+                            keepOpen = true; // closing the chat would drop what may be on its way
+                            return "unknown_result";
+                        }
+                        // A file step fails the same way for everyone (the window is the same each time):
+                        // "_stop" tells the job to stop instead of sending everyone the text without the file.
+                        if (problem is not null) return Failed($"{label}: {problem}") + (item.FilePath is not null ? StopSuffix : "");
+                        if (dryRun) return null;
+                        sentSteps++;
+                        uploading = job.Uploads.Uploading(item.Size, item.MaxUploadWaitMs, uploading);
+                        pause = SendSession.NextStepMs(item.Size);
+                        log($"  {label} 보냄 (올라가는 동안 채팅창을 {(uploading - DateTime.Now).TotalSeconds:F0}초 열어 둠)");
+                        return null;
+                    });
+                }
+                if (imageFirst && text.Length > 0) steps.Add(TextStep);
                 try
                 {
-                    var steps = new List<Func<Task<string?>>>();
-                    if (!imageFirst && text.Length > 0) steps.Add(TextStep);
-                    for (int n = 0; n < pastes.Count; n++)
+                    foreach (var step in steps)
                     {
-                        var item = pastes[n];
-                        var label = $"{item.What} {pastes.Take(n + 1).Count(p => p.What == item.What)}";
-                        steps.Add(async () =>
-                        {
-                            var (problem, unsure) = item.FilePath is null
-                                ? await SendPastedAsync(kakao, chat, input, item, clipboard!, dryRun, log)
-                                : await SendFileAsync(kakao, chat, input, item, dryRun, log);
-                            if (problem is not null && unsure)
-                            {
-                                // Whether it went out is unknown (a window left over, or a file with no window):
-                                // it must not be offered for sending again.
-                                log($"  {label}: {problem} (보냈는지 알 수 없음)");
-                                return "unknown_result";
-                            }
-                            // A file step fails the same way for everyone (the window is the same each time):
-                            // "_stop" tells the job to stop instead of sending everyone the text without the file.
-                            if (problem is not null) return Failed($"{label}: {problem}") + (item.FilePath is not null ? StopSuffix : "");
-                            if (!dryRun) sentSteps++;
-                            return null;
-                        });
+                        await Task.Delay(pause, CancellationToken.None);
+                        pause = 0;
+                        if (await step() is string error) return error;
                     }
-                    if (imageFirst && text.Length > 0) steps.Add(TextStep);
-                    try
-                    {
-                        foreach (var step in steps)
-                            if (await step() is string error) return error;
-                    }
-                    catch (Exception ex) when (sentSteps > 0)
-                    {
-                        // Part of it already went out: never let it be recorded as a plain failure (sent again).
-                        log("  일부 보낸 뒤 오류: " + ex.Message);
-                        return "partial_sent";
-                    }
-                    return null;
                 }
-                finally { clipboard?.Restore(); }
+                catch (Exception ex) when (sentSteps > 0)
+                {
+                    // Part of it already went out: never let it be recorded as a plain failure (sent again).
+                    log("  일부 보낸 뒤 오류: " + ex.Message);
+                    return "partial_sent";
+                }
+                return null;
             }
             finally
             {
                 // 6. Close what we opened.
-                if (openedByUs && !keepOpen) await CloseChatAsync(kakao, chat, log);
+                if (ours && !keepOpen)
+                {
+                    if (uploading > DateTime.Now) job.Uploads.Add(chat, uploading, () => CloseUploadedAsync(kakao, chat, job));
+                    else await CloseChatAsync(kakao, chat, log);
+                }
                 await Task.Delay(300, CancellationToken.None);
             }
         }
         finally
         {
             CloseSearch(kakao, s);
+            await job.User.GiveBackAsync();
         }
+    }
+
+    /// <summary>Closes a chat whose upload had its time, unless somebody is reading or writing in it by now.</summary>
+    /// <returns>False when KakaoTalk would not close it.</returns>
+    static async Task<bool> CloseUploadedAsync(KakaoWindow kakao, IntPtr chat, SendSession job)
+    {
+        if (UserWindow.IsReading(chat) || SendButtonLit(chat) != false)
+        {
+            job.Log("  사용자가 보고 있거나 입력창이 비었는지 알 수 없어 채팅창을 열어 둠");
+            return true;
+        }
+        job.User.Remember(kakao.ProcessId, kakao.Main);
+        bool closed = await CloseChatAsync(kakao, chat, job.Log);
+        await job.User.GiveBackAsync();
+        return closed;
     }
 
     /// <summary>Empties the friend search and closes it, so the friend list shows again.</summary>
@@ -374,22 +432,35 @@ static class KakaoSender
     ///    No global key input: a real Ctrl+V could land in whatever program the user is typing in.
     /// 2. The image-send window is found (<see cref="FindSheet"/>), its "전송" button is found on a capture
     ///    and clicked; the window closing means it was sent.
-    /// 3. The upload is given time before moving on (closing the chat during an upload drops the image);
-    ///    KakaoTalk shows no progress that can be read, so the wait grows with the image size.
+    /// 3. The user's clipboard is put back right away: they may be copying and pasting elsewhere meanwhile.
     /// Files are not pasted: KakaoTalk for Windows ignores a pasted file, even one Explorer copied (checked by
     /// hand on 26.8, 2026-11-24). They go through <see cref="SendFileAsync"/>.
     /// </summary>
     static async Task<(string? problem, bool unsure)> SendPastedAsync(KakaoWindow kakao, IntPtr chat, IntPtr input, Pasted item,
-        ClipboardImage clipboard, bool dryRun, Action<string> log)
+        bool dryRun, SendSession job)
     {
-        var what = item.What;
-        if (!item.Put!(clipboard)) return ($"클립보드에 {what}을 넣지 못함", false);
+        ClipboardImage? clipboard = null;
+        // What the user copied last, also when that was a moment ago.
+        bool Put()
+        {
+            if (clipboard is { Replaced: false }) return true;
+            clipboard = ClipboardImage.Save();
+            return item.Put!(clipboard);
+        }
+        try { return await PasteAsync(kakao, chat, input, item, Put, dryRun, job); }
+        finally { clipboard?.Restore(); }
+    }
 
+    static async Task<(string? problem, bool unsure)> PasteAsync(KakaoWindow kakao, IntPtr chat, IntPtr input, Pasted item,
+        Func<bool> put, bool dryRun, SendSession job)
+    {
+        var log = job.Log;
+        var what = item.What;
         var before = KakaoWindows(kakao).ToHashSet();
         // Ctrl+V to the chat input only (WM_PASTE alone opened nothing on KakaoTalk 26.8, 2026-11-24).
-        // false: nothing was sent. null (did not finish in time): it may still arrive, so watch for the window as usual.
-        if (Native.PostCtrlKey(input, 0x56 /* V */) == false) return ("붙여넣기 키를 보내지 못함", false);
-        var sheet = await WaitForAsync<IntPtr>(8000, () => FindSheet(kakao, chat, before)); // a large image takes a while to preview
+        // A large image takes a while to preview.
+        var (sheet, refused) = await KeyForWindowAsync(kakao, chat, input, 0x56 /* V */, 8000, put, () => FindSheet(kakao, chat, before), before, "붙여넣은 뒤", job);
+        if (refused is not null) return (refused, false);
         if (sheet is not IntPtr window)
         {
             bool leftOpen = !await CloseLeftoversAsync(kakao, chat, before, "붙여넣은 뒤", log);
@@ -409,9 +480,45 @@ static class KakaoSender
             return await CancelSheetAsync(window) ? (null, false) : ($"{what} 창이 닫히지 않음", true);
         }
         var pressed = await PressSheetSendAsync(window, item, log);
-        if (pressed.problem is not null) return pressed;
-        await WaitUploadAsync(item, log);
-        return (null, false);
+        return pressed;
+    }
+
+    /// <summary>
+    /// Posts Ctrl+key to the message box and waits for the window KakaoTalk opens for it. The chat is usually behind the
+    /// program the user works in. Should KakaoTalk not take the key there, the chat is brought to the front for it once
+    /// more, and from then on at once (<see cref="SendSession.KeysNeedFront"/>).
+    /// </summary>
+    /// <param name="prepare">Runs before each key; false when that failed.</param>
+    /// <returns>The window, or null when none came. Refused: the key was not sent at all, and why.</returns>
+    static async Task<(IntPtr? window, string? refused)> KeyForWindowAsync(KakaoWindow kakao, IntPtr chat, IntPtr input, byte key, int timeoutMs,
+        Func<bool> prepare, Func<IntPtr?> find, HashSet<IntPtr> before, string when, SendSession job)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            if (!prepare()) return (null, "클립보드에 이미지를 넣지 못함");
+            if (attempt > 0 || job.KeysNeedFront)
+            {
+                Native.ToFront(chat);
+                await Task.Delay(150, CancellationToken.None);
+            }
+            bool inFront = Native.GetForegroundWindow() == chat;
+            // false: nothing was sent. null (did not finish in time): it may still arrive, so watch for the window as usual.
+            var posted = Native.PostCtrlKey(input, key);
+            // At once: what the user types while the window comes up would go into this chat.
+            await job.User.GiveBackAsync();
+            if (posted == false) return (null, "카카오톡에 키를 보내지 못함");
+            var window = await WaitForAsync<IntPtr>(timeoutMs, find);
+            await job.User.GiveBackAsync();
+            if (window is not null)
+            {
+                if (attempt > 0) job.KeysNeedFront = true;
+                return (window, null);
+            }
+            if (attempt > 0 || inFront) return (null, null);
+            job.Log("  채팅창이 뒤에 있을 때 키가 먹지 않아 앞으로 가져와 다시 누름");
+            if (!await CloseLeftoversAsync(kakao, chat, before, when, job.Log)) return (null, null);
+            ClearStrayKey(chat, input, job.Log);
+        }
     }
 
     /// <summary>
@@ -426,16 +533,18 @@ static class KakaoSender
     /// (only after its label reads 전송). A window after 열기 that is not recognised leaves the outcome unknown.
     /// </summary>
     static async Task<(string? problem, bool unsure)> SendFileAsync(KakaoWindow kakao, IntPtr chat, IntPtr input, Pasted item,
-        bool dryRun, Action<string> log)
+        bool dryRun, SendSession job)
     {
+        var log = job.Log;
         var path = item.FilePath!;
         var before = KakaoWindows(kakao).ToHashSet();
         IntPtr? FindDialog() => KakaoWindows(kakao)
             .Where(h => !before.Contains(h) && Native.ClassName(h) == "#32770" && Native.GetWindow(h, Native.GW_OWNER) == chat)
             .Select(h => (IntPtr?)h).FirstOrDefault();
 
-        if (Native.PostCtrlKey(input, 0x54 /* T */) == false) return ("파일 보내기 키를 보내지 못함", false);
-        if (await WaitForAsync<IntPtr>(5000, FindDialog) is not IntPtr dialog)
+        var (opened, refused) = await KeyForWindowAsync(kakao, chat, input, 0x54 /* T */, 5000, () => true, FindDialog, before, "파일 보내기 키 뒤", job);
+        if (refused is not null) return (refused, false);
+        if (opened is not IntPtr dialog)
         {
             bool leftOpen = !await CloseLeftoversAsync(kakao, chat, before, "파일 보내기 키 뒤", log);
             ClearStrayKey(chat, input, log); // a "t" ("ㅅ") typed instead
@@ -495,13 +604,12 @@ static class KakaoSender
         }
         var rect = Native.WindowRect(window);
         log($"  파일 전송 창 0x{window:X} {Native.ClassName(window)} {rect.Width}x{rect.Height}, 소유 창 {(Native.GetWindow(window, Native.GW_OWNER) == chat ? "채팅창" : "파일 선택 창")}");
+        await job.User.GiveBackAsync();
         var (problem, unsure) = await PressFileSheetAsync(window, log);
         // The 열기 window goes away with the 파일 전송 window; if it stays, it is cancelled (our path is in it).
         if (await WaitForAsync(3000, () => DialogOpen() ? null : (bool?)true) is null && !await CancelSheetAsync(dialog))
             return (problem ?? "파일 선택 창이 닫히지 않음", true);
-        if (problem is not null) return (problem, unsure);
-        await WaitUploadAsync(item, log);
-        return (null, false);
+        return (problem, unsure);
     }
 
     /// <summary>
@@ -565,7 +673,7 @@ static class KakaoSender
     }
 
     /// <summary>The 파일 이름 box of a Windows open dialog: the Edit in combo 1148 (Vista style), else Edit 1152 (old style).</summary>
-    static IntPtr FileNameBox(IntPtr dialog)
+    internal static IntPtr FileNameBox(IntPtr dialog)
     {
         var all = Native.ChildWindows(dialog);
         var combo = all.FirstOrDefault(h => Native.GetParent(h) == dialog && Native.GetDlgCtrlID(h) == 1148 && Native.ClassName(h) == "ComboBoxEx32");
@@ -592,12 +700,12 @@ static class KakaoSender
     }
 
     /// <summary>
-    /// Closes every window that appeared since `before` (one we did not recognise must not stay open for a stray
+    /// Closes every window that appeared since `before`, except chats, which the user opened (one we did not recognise must not stay open for a stray
     /// Enter to answer; closing a notification does no harm). False if one stays open.
     /// </summary>
     static async Task<bool> CloseLeftoversAsync(KakaoWindow kakao, IntPtr chat, HashSet<IntPtr> before, string when, Action<string> log)
     {
-        var leftovers = KakaoWindows(kakao).Where(h => !before.Contains(h) && h != chat).ToList();
+        var leftovers = KakaoWindows(kakao).Where(h => !before.Contains(h) && h != chat && MessageInput(h) == IntPtr.Zero).ToList();
         foreach (var h in leftovers)
         {
             var r = Native.WindowRect(h);
@@ -646,16 +754,8 @@ static class KakaoSender
         return (null, false);
     }
 
-    /// <summary>Gives the upload time (closing the chat during one drops it); no readable progress, so it grows with the size.</summary>
-    static async Task WaitUploadAsync(Pasted item, Action<string> log)
-    {
-        var wait = (int)Math.Min(item.MaxUploadWaitMs, 3000 + item.Size / 150); // ~150 KB/s
-        log($"  {item.What} 보냄, 업로드 {wait / 1000.0:F1}초 기다림");
-        await Task.Delay(wait, CancellationToken.None);
-    }
-
     /// <summary>Closes the image-send window without sending (its own close = 취소). False if it stays open.</summary>
-    static async Task<bool> CancelSheetAsync(IntPtr sheet)
+    internal static async Task<bool> CancelSheetAsync(IntPtr sheet)
     {
         Native.PostMessage(sheet, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
         return await WaitForAsync(3000, () => Native.IsWindow(sheet) && Native.IsWindowVisible(sheet) ? null : (bool?)true) is not null;
@@ -666,26 +766,28 @@ static class KakaoSender
     /// whether to close anyway, which would drop the image), the question is left alone and the chat stays
     /// open: answering it wrongly could lose the image, and an open chat does no harm.
     /// </summary>
-    static async Task CloseChatAsync(KakaoWindow kakao, IntPtr chat, Action<string> log)
+    /// <returns>False when it stayed open.</returns>
+    static async Task<bool> CloseChatAsync(KakaoWindow kakao, IntPtr chat, Action<string> log)
     {
         // Taken once: a question that shows up late is still new on the next attempt.
         var before = KakaoWindows(kakao).ToHashSet();
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            if (!Native.IsWindow(chat) || !Native.IsWindowVisible(chat)) return;
+            if (!Native.IsWindow(chat) || !Native.IsWindowVisible(chat)) return true;
             Native.PostMessage(chat, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
-            if (await WaitForAsync(3000, () => Native.IsWindow(chat) && Native.IsWindowVisible(chat) ? null : (bool?)true) is not null) return;
+            if (await WaitForAsync(3000, () => Native.IsWindow(chat) && Native.IsWindowVisible(chat) ? null : (bool?)true) is not null) return true;
             if (KakaoWindows(kakao).FirstOrDefault(h => !before.Contains(h) && h != chat) is var question && question != IntPtr.Zero)
             {
                 log($"  채팅창을 닫으려 하자 창이 뜸 0x{question:X} {Native.ClassName(question)} 제목 {Native.WindowText(question).Length}자 → 건드리지 않고 채팅창을 열어 둠");
-                return;
+                return false;
             }
             await Task.Delay(3000, CancellationToken.None);
         }
         log("  채팅창이 닫히지 않아 열어 둠");
+        return false;
     }
 
-    static async Task<T?> WaitForAsync<T>(int timeoutMs, Func<T?> probe) where T : struct
+    internal static async Task<T?> WaitForAsync<T>(int timeoutMs, Func<T?> probe) where T : struct
     {
         var deadline = DateTime.Now.AddMilliseconds(timeoutMs);
         while (true)

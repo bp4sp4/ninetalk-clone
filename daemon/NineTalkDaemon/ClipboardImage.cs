@@ -68,6 +68,9 @@ sealed class ClipboardImage
         catch { return false; }
     });
 
+    /// <summary>Something else was copied since our image went in.</summary>
+    public bool Replaced => Native.GetClipboardSequenceNumber() != ourSequence;
+
     /// <summary>Puts the saved clipboard back, unless the user copied something after our last image.</summary>
     public void Restore()
     {
