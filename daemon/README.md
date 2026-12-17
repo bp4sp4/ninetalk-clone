@@ -265,7 +265,8 @@ NineTalkDaemon.exe --replay C:\temp\pages
 | `FriendListReader.cs` | 친구 탭 스크롤·캡처·행 추적·이름 OCR |
 | `NameReading.cs` | 세 번 읽은 글자로 이름과 후보 정하기(Windows 호출 없음) |
 | `FriendNameCheck.cs` | 읽은 이름을 카카오톡 검색으로 확인 |
-| `QtKakao.cs`, `QtFriendReader.cs`, `QtRows.cs` | 새 카카오톡(`KakaoTalkUI.exe`) 찾기·친구 읽기(UI 자동화로 글자 그대로). 발송은 아직 안 됨. Windows에서 돌려 보지 않음 |
+| `QtKakao.cs`, `QtFriendReader.cs`, `QtRows.cs` | 새 카카오톡(`KakaoTalkUI.exe`) 찾기·친구 읽기(UI 자동화로 글자 그대로) |
+| `QtSender.cs` | 새 카카오톡으로 글 보내기(검색 → 같은 이름 친구 1명 → 채팅창 제목 확인 → 빈 입력창에 글 → 전송). 사진·파일은 아직 안 됨. 실제 발송은 Windows에서 확인 전 |
 | `Capture.cs`, `Ocr.cs`, `Native.cs` | PrintWindow, Windows.Media.Ocr, Win32 선언 |
 | `PaddleRec.cs`, `Models/korean/` | PaddleOCR 한국어 인식 모델(ONNX) 실행 |
 | `Probe.cs` | `--probe` 진단 |

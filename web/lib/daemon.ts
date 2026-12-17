@@ -5,7 +5,8 @@ export const DAEMON_URL = process.env.NEXT_PUBLIC_DAEMON_URL ?? "http://localhos
 /**
  * NoAccessibility: Mac only, the PC program has not been allowed to use Accessibility (System Settings).
  * DaemonBroken: Mac only, the PC program's KakaoTalk helper is missing.
- * NewKakaoNoSend: only as a refusal of POST /send: the new KakaoTalk (KakaoTalkUI.exe) is open, which can only be read so far.
+ * NewKakaoNoFiles: only as a refusal of POST /send: the new KakaoTalk (KakaoTalkUI.exe) is open, and photos or files cannot go through it yet.
+ * NewKakaoNoSend: the same from PC program 0.1.13, which could not send through it at all.
  * MultipleKakao: two or more KakaoTalk accounts are open (one may be locked); sending could go out from the wrong account, so nothing runs.
  */
 export type DaemonState =
@@ -18,6 +19,7 @@ export type DaemonState =
   | "NoAccessibility"
   | "DaemonBroken"
   | "MultipleKakao"
+  | "NewKakaoNoFiles"
   | "NewKakaoNoSend"
   | "ShuttingDown";
 
@@ -71,7 +73,8 @@ export const DAEMON_STATE_LABELS: Record<string, string> = {
   NoAccessibility: "손쉬운 사용 권한 필요",
   DaemonBroken: "PC 프로그램 설치 문제 (다시 설치 필요)",
   MultipleKakao: "카카오톡이 여러 개 켜져 있음 (보낼 계정 하나만 남기고 꺼 주세요)",
-  NewKakaoNoSend: "새 카카오톡으로는 아직 보낼 수 없습니다. 이전 버전 카카오톡에서 보내 주세요",
+  NewKakaoNoFiles: "새 카카오톡으로는 아직 사진·파일을 보낼 수 없습니다. 글만 있는 발송은 됩니다. 사진·파일은 이전 버전 카카오톡에서 보내 주세요",
+  NewKakaoNoSend: "새 카카오톡으로는 아직 보낼 수 없습니다. PC 프로그램을 최신 버전으로 업데이트해 주세요",
   ShuttingDown: "PC 프로그램 종료 중",
 };
 

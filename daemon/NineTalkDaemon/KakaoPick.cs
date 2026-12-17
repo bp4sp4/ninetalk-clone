@@ -130,6 +130,19 @@ static class InputText
             ? Held.Different : Held.Other;
     }
 
+    /// <summary>Whether the box holds nothing but letters of our text in their order: all, some or none of it arrived.</summary>
+    public static bool OnlyOurs(string box, string ours)
+    {
+        var text = Plain(ours);
+        int at = 0;
+        foreach (char c in Plain(box))
+        {
+            at = text.IndexOf(c, at) + 1;
+            if (at == 0) return false;
+        }
+        return true;
+    }
+
     /// <summary>Filtered first: Normalize throws on half an emoji (a text cut short).</summary>
     static string Letters(string text) => string.Concat(text.Where(char.IsLetterOrDigit)).Normalize().ToLowerInvariant();
 }

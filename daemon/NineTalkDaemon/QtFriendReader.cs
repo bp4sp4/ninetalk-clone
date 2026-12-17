@@ -74,7 +74,7 @@ static class QtFriendReader
         return null;
     }
 
-    static async Task OpenFriendTabAsync(QtKakao kakao, CancellationToken ct)
+    internal static async Task OpenFriendTabAsync(QtKakao kakao, CancellationToken ct)
     {
         var tab = Tab(kakao, FriendTab) ?? throw new InvalidOperationException("카카오톡에서 친구 탭을 찾지 못했습니다. 카카오톡 창을 열어 둔 뒤 다시 시도해 주세요.");
         kakao.Click(tab.Box);
@@ -89,14 +89,23 @@ static class QtFriendReader
         throw new InvalidOperationException("카카오톡 친구 탭으로 바꾸지 못했습니다.");
     }
 
+    /// <summary>The button that opens the search, and closes it when it is open.</summary>
+    internal static QtKakao.Item? SearchButton(QtKakao kakao) =>
+        kakao.Shown(ControlType.Button).Where(item => item.Name is "통합검색 Ctrl+F" or "Search Ctrl+F").Select(item => (QtKakao.Item?)item).FirstOrDefault();
+
     /// <summary>An open search shows its results in place of the list.</summary>
-    static async Task CloseSearchAsync(QtKakao kakao, CancellationToken ct)
+    internal static async Task CloseSearchAsync(QtKakao kakao, CancellationToken ct)
     {
         bool Open() => kakao.Shown(ControlType.Edit).Any(item => item.Class.StartsWith("TextField", StringComparison.Ordinal));
         if (!Open()) return;
-        var button = kakao.Shown(ControlType.Button).FirstOrDefault(item => item.Name is "통합검색 Ctrl+F" or "Search Ctrl+F");
-        if (button.Element is not null) kakao.Click(button.Box);
-        for (int i = 0; i < 10 && Open(); i++) await Task.Delay(200, ct);
+        if (SearchButton(kakao) is { } button) kakao.Click(button.Box);
+        for (int i = 0; i < 16 && Open(); i++)
+        {
+            await Task.Delay(200, ct);
+            // The click did not arrive: pressed the way a screen reader does.
+            if (i == 7 && Open() && SearchButton(kakao) is { } again && again.Element.TryGetCurrentPattern(InvokePattern.Pattern, out var press))
+                ((InvokePattern)press).Invoke();
+        }
         if (Open()) throw new InvalidOperationException("카카오톡 검색창이 열려 있습니다. 검색창을 닫고 다시 시도해 주세요.");
         await Task.Delay(300, ct);
     }

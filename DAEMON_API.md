@@ -32,7 +32,7 @@
 | `NoAccessibility` | (맥) PC 프로그램에 손쉬운 사용 권한이 없음 |
 | `DaemonBroken` | (맥) PC 프로그램의 카카오톡 조작 도구(`kakao-mac`)가 없거나 실행할 수 없음 |
 | `MultipleKakao` | 카카오톡 계정이 여러 개 켜져 있어(하나가 잠겨 있어도 셈) 어느 계정인지 정할 수 없음. 다른 계정으로 보낼 수 있어 친구 읽기·발송을 시작하지 않음. 맥은 카카오톡이 2개 이상 실행 중이면 로그인 여부와 상관없이 이 상태 |
-| `NewKakaoNoSend` | (Windows) `/send` 거절에만 쓰임. 새 카카오톡(`KakaoTalkUI.exe`)이 켜져 있음. 친구 읽기는 되지만 발송은 아직 안 됨 |
+| `NewKakaoNoFiles` | (Windows) `/send` 거절에만 쓰임. 새 카카오톡(`KakaoTalkUI.exe`)이 켜져 있는데 사진·파일이 있는 요청임. 글만 있는 요청은 받음 (0.1.14부터. 0.1.13은 글도 `NewKakaoNoSend`로 거절) |
 | `ShuttingDown` | PC 프로그램이 종료하는 중. 새 작업은 409 `{ "status": "ShuttingDown" }` |
 
 - `images` (선택, `bool`): 이 PC 프로그램이 이미지 발송을 지원하면 `true`(맥, Windows 둘 다. Windows 는 PNG·JPG·GIF·BMP 를 사진으로, WebP·HEIC 는 파일로 보냄). 웹은 이 값이 `true` 일 때만 이미지가 있는 요청의 발송 버튼을 엽니다. 지원하지 않는 PC 프로그램은 이미지가 있는 `/send` 를 `400 images_not_supported` 로 거절합니다.
@@ -120,7 +120,7 @@ PC 카카오톡 친구 탭에서 친구 이름을 읽기 시작합니다. 바로
 - `send_mode`: `restart`(재시작 발송)면 `split_send_count` 명마다 PC 카카오톡을 껐다 켭니다(카카오톡 자동 로그인 필요). 다시 로그인 상태가 되지 않으면 작업은 `failed` 로 끝나고 남은 사람은 보내지 않습니다. `normal`(일반 발송)이면 재시작 없이 계속 보냅니다.
 - `split_send_count` (`number | null`): 재시작 주기(명). `normal` 에서는 쓰지 않습니다.
 - `speed_rate` 1~5: 예전 형식. `interval_ms` 를 모르는 데몬을 위해 같이 보냅니다(1=2000, 2=1200, 3=800, 4=400, 5=200ms에 해당). 데몬은 `interval_ms` 가 있으면 그것을 씁니다.
-- 맥 PC 프로그램은 아직 카카오톡 재시작을 하지 않습니다(`restart` 여도 재시작 없이 계속).
+- 맥 PC 프로그램과 Windows의 새 카카오톡(`KakaoTalkUI.exe`)은 재시작을 하지 않습니다(`restart` 여도 재시작 없이 계속).
 - 응답: `202 { "ok": true }`. 다른 작업 중이거나 카카오톡이 준비되지 않았으면 `409 { "ok": false, "status": "<현재 status>" }`.
 - 시작하면 `/status` 가 `SendMessage` 가 되고, `current_sent_order`(지금까지 처리한 수)를 넣어 줍니다. 끝나거나 중단되면 `Ready`.
 

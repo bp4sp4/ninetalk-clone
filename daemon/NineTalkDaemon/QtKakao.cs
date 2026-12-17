@@ -113,7 +113,7 @@ sealed class QtKakao
         return KakaoNames.BareTitle(title, KakaoNames.TitleBox(title)) is "카카오톡" or "KakaoTalk";
     }
 
-    static string QmlClass(IntPtr window)
+    internal static string QmlClass(IntPtr window)
     {
         try { return AutomationElement.FromHandle(window).Current.ClassName ?? ""; }
         catch (Exception ex) when (IsPassing(ex)) { return ""; } // closed meanwhile
@@ -154,7 +154,7 @@ sealed class QtKakao
     public AutomationElement Root() => AutomationElement.FromHandle(Main);
 
     /// <summary>Errors UI Automation gives while KakaoTalk is making or removing what was asked about.</summary>
-    static bool IsPassing(Exception ex) =>
+    internal static bool IsPassing(Exception ex) =>
         ex is ElementNotAvailableException or InvalidOperationException or System.Runtime.InteropServices.COMException or ArgumentException or TimeoutException;
 
     public static List<Item> Find(AutomationElement root, Condition condition)
@@ -197,11 +197,27 @@ sealed class QtKakao
     // ---- using it ----------------------------------------------------------
 
     /// <summary>A click in the middle of something, as window messages: the mouse and the window in front stay as they are.</summary>
-    public void Click(Rectangle box)
+    public void Click(Rectangle box) => Click(Main, box);
+
+    /// <summary>The same in another of KakaoTalk's windows (a chat).</summary>
+    public static void Click(IntPtr window, Rectangle box)
     {
         var at = new Native.POINT { X = box.Left + box.Width / 2, Y = box.Top + box.Height / 2 };
-        Native.ScreenToClient(Main, ref at);
-        FriendListReader.Click(Main, at.X, at.Y);
+        Native.ScreenToClient(window, ref at);
+        FriendListReader.Click(window, at.X, at.Y);
+    }
+
+    /// <summary>A double click on a point on screen, the way Windows reports one. Each message is waited for.</summary>
+    public void DoubleClick(Point at)
+    {
+        var point = new Native.POINT { X = at.X, Y = at.Y };
+        Native.ScreenToClient(Main, ref point);
+        foreach (var message in new[] { Native.WM_MOUSEMOVE, Native.WM_LBUTTONDOWN, Native.WM_LBUTTONUP, Native.WM_LBUTTONDBLCLK, Native.WM_LBUTTONUP })
+        {
+            bool down = message is Native.WM_LBUTTONDOWN or Native.WM_LBUTTONDBLCLK;
+            Native.SendMessageTimeout(Main, message, (IntPtr)(down ? 1 : 0), Native.MakeLParam(point.X, point.Y), Native.SMTO_ABORTIFHUNG, 1000, out _);
+            Thread.Sleep(30);
+        }
     }
 
     /// <summary>Mouse wheel over a point on screen; negative scrolls down. 120 is one notch.</summary>

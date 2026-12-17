@@ -11,6 +11,8 @@ readonly record struct QtRow(string Kind, string Text, int Top, int Height)
     public int Bottom => Top + Height;
     public bool IsHeader => Kind.StartsWith("ContactSectionHeader", StringComparison.Ordinal);
     public bool IsMe => Kind.StartsWith("ContactMe", StringComparison.Ordinal);
+    /// <summary>A friend, not a heading, the user's own profile or a chat (search results list those too).</summary>
+    public bool IsFriend => Kind.StartsWith("Contact", StringComparison.Ordinal) && !IsHeader && !IsMe;
 }
 
 /// <summary>Compares two looks at a scrolling list. No Windows calls, so it can be tested anywhere.</summary>
@@ -41,6 +43,23 @@ static class QtRows
                 best = (delta, labels);
         }
         return best?.Delta;
+    }
+
+    /// <summary>
+    /// How many people the matching rows stand for (all rows, top first). A favourite is listed twice, among the
+    /// favourites and among all friends: exactly two equal rows, the first under the
+    /// favourites heading and the second under a later one, are one person. Anything
+    /// else counts as several, so that nothing is sent when it is not clear to whom.
+    /// </summary>
+    public static int People(IReadOnlyList<QtRow> rows, Func<QtRow, bool> isMatch)
+    {
+        var at = Enumerable.Range(0, rows.Count).Where(i => isMatch(rows[i])).ToList();
+        if (at.Count != 2) return at.Count;
+        var heading = rows.Take(at[0]).LastOrDefault(row => row.IsHeader).Text?.Trim() ?? "";
+        bool favourite = (heading.StartsWith("즐겨찾기", StringComparison.Ordinal) || heading.StartsWith("Favorite", StringComparison.OrdinalIgnoreCase))
+            && rows[at[0]].Kind == rows[at[1]].Kind && rows[at[0]].Text == rows[at[1]].Text
+            && rows.Skip(at[0] + 1).Take(at[1] - at[0] - 1).Any(row => row.IsHeader);
+        return favourite ? 1 : at.Count;
     }
 
     /// <summary>False when a look has a hole between two rows: KakaoTalk was still building them.</summary>
