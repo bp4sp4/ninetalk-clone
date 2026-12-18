@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { PageHeader, PanelSkeleton } from "@/components/page-header";
 import { dailyLimit, getRules, getSender, recentRuns } from "@/lib/auto/store";
 import { requireUser } from "@/lib/auth";
+import { isActive } from "@/lib/auto/rules";
 import { allCareStudents, currentSnapshot } from "@/lib/students";
 import { AutoView } from "./auto-view";
 
@@ -16,10 +17,7 @@ async function AutoPanel() {
       rules={rules.map(({ files, ...rule }) => ({ ...rule, files: files.map((file) => ({ key: file.path, name: file.file_name, size: file.size })) }))}
       runs={recentRuns()}
       limit={dailyLimit()}
-      allCareCount={(() => {
-        const marked = allCareStudents();
-        return new Set(currentSnapshot()?.courses.map((course) => course.studentId).filter((id) => marked.has(id))).size;
-      })()}
+      allCareCount={allCareStudents(currentSnapshot()?.courses.filter(isActive) ?? []).size}
       sender={getSender(currentSnapshot()?.manager ?? "")}
       // With a notice on, the banner above says what is wrong.
       problem={currentSnapshot() || rules.some((rule) => rule.enabledAt !== null) ? "" : "담당 학생을 아직 불러오지 못했습니다"}

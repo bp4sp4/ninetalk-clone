@@ -5,7 +5,7 @@ import { commonValues, RULE_INFO } from "@/lib/auto/rules";
 import { localDate, localMinute } from "@/lib/auto/schedule";
 import { getFriends } from "@/lib/data";
 import { callName } from "@/lib/payers";
-import { isActive } from "@/lib/auto/rules";
+import { isActive, veteransOf, weekNotes } from "@/lib/auto/rules";
 import { allCareStudents, autoOffStudents, currentSnapshot, loadProblem, messagedToday, refreshSnapshot, snapshotProblem, studentLinks } from "@/lib/students";
 import { groupsOn } from "@/lib/today";
 import { NoStudents } from "./no-students";
@@ -22,7 +22,8 @@ async function StudentsPanel() {
   const rules = getRules();
   const links = studentLinks();
   const off = autoOffStudents();
-  const allCare = allCareStudents();
+  const allCare = allCareStudents(snapshot.courses);
+  const veterans = veteransOf(snapshot.courses);
   const messaged = messagedToday();
   const due = dueToday(snapshot, now);
   const students = new Map<number, Student>();
@@ -35,10 +36,13 @@ async function StudentsPanel() {
       kakaoName: links.get(course.studentId) ?? null,
       autoOff: off.has(course.studentId),
       allCare: allCare.has(course.studentId),
+      veteran: veterans.get(course.studentId) ?? null,
+      weekNotes: {},
       busy: messaged.get(links.get(course.studentId) ?? "") ?? (due.has(course.studentId) ? `${due.get(course.studentId)} 자동발송 예정` : null),
       courses: [],
     };
     // Only the weeks that can still be attended: the others are not needed there, and there are many.
+    student.weekNotes[course.id] = weekNotes(course, today);
     student.courses.push({ ...course, weeks: course.weeks.filter((week) => !week.exam && !week.attended && week.start <= today && today <= week.end) });
     students.set(course.studentId, student);
   }
@@ -47,7 +51,7 @@ async function StudentsPanel() {
   const guests = new Map<string, Student>();
   for (const { id, name } of friends) {
     if (taken.has(name) || guests.has(name)) continue;
-    guests.set(name, { id: -id, loginId: "", name: callName(name), kakaoName: name, autoOff: false, allCare: false, busy: messaged.get(name) ?? null, courses: [] });
+    guests.set(name, { id: -id, loginId: "", name: callName(name), kakaoName: name, autoOff: false, allCare: false, veteran: null, weekNotes: {}, busy: messaged.get(name) ?? null, courses: [] });
   }
   // By hand, the 행정 절차 text is about the period that is open or comes next.
   const period = rules.find((rule) => rule.kind === "admin")!.periods.filter((item) => item.to >= today).sort((a, b) => a.from.localeCompare(b.from))[0];

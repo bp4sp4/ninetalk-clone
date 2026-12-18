@@ -14,7 +14,7 @@ import type { Wish } from "@/lib/office";
 import { createStudentJob, draftText, linkStudents, reloadStudents, setAllCare, setAutoOff } from "@/lib/student-actions";
 import { FIRST_TEXT, type Group, type Reason } from "@/lib/today";
 
-export type Student = { id: number; loginId: string; name: string; kakaoName: string | null; autoOff: boolean; allCare: boolean; /** Why not to write today without a look, e.g. "오늘 보냄". */ busy: string | null; courses: Course[] };
+export type Student = { id: number; loginId: string; name: string; kakaoName: string | null; autoOff: boolean; allCare: boolean; /** 보훈대상 여부 from the SD site; null: it does not say, 올케어반 is marked by hand. */ veteran: boolean | null; /** course id -> its exam weeks and the weeks not attended so far. */ weekNotes: Record<number, { midWeek: number | null; midDates: string | null; finalWeek: number | null; finalDates: string | null; missed: number[] }>; /** Why not to write today without a look, e.g. "오늘 보냄". */ busy: string | null; courses: Course[] };
 
 const CONDITIONS = {
   all: { label: "전체", test: () => true },
@@ -164,7 +164,7 @@ export function StudentsView({
   // "모두 선택" among everybody takes the students only: friends can be family, so they are ticked one by one or under
   // their own filter.
   const selectable = visible.filter((student) => student.kakaoName && (condition === "guest" || student.id > 0));
-  const careable = receivers.filter((student) => student.id > 0);
+  const careable = receivers.filter((student) => student.id > 0 && student.veteran === null);
   const payerOfGuest = useMemo(() => new Map(guests.map((guest) => [guest.id, findPayer(guest.kakaoName!, payers)?.how ?? null])), [guests, payers]);
   const guestKind = (id: number) => {
     const how = payerOfGuest.get(id);
@@ -457,7 +457,20 @@ export function StudentsView({
                             {course.lecture} {course.progress === null ? "" : `${Math.round(course.progress * 10) / 10}%`}
                             <span className="text-muted">
                               {" "}
-                              · {course.statusName} · 중간 {course.midTaken ? "응시" : "미응시"} · 기말 {course.finalTaken ? "응시" : "미응시"}
+                              {(() => {
+                                const note = student.weekNotes[course.id];
+                                const when = (num: number | null | undefined, dates: string | null | undefined) => {
+                                  const parts = [num ? `${num}주차` : "", dates ?? ""].filter(Boolean);
+                                  return parts.length ? `(${parts.join(" ")})` : "";
+                                };
+                                const parts = [
+                                  course.status === "004002" ? "" : course.statusName, // 수강 중, the usual one, says nothing
+                                  `중간${when(note?.midWeek, note?.midDates)} ${course.midTaken ? "응시" : "미응시"}`,
+                                  `기말${when(note?.finalWeek, note?.finalDates)} ${course.finalTaken ? "응시" : "미응시"}`,
+                                  note?.missed.length ? `미수강 ${note.missed.join("·")}주차` : "",
+                                ].filter(Boolean);
+                                return `· ${parts.join(" · ")}`;
+                              })()}
                             </span>
                             {notes?.get(student.id)?.[course.id] && <strong className="font-medium text-accent"> · {notes.get(student.id)![course.id]}</strong>}
                           </span>
@@ -474,15 +487,21 @@ export function StudentsView({
                       >
                         {student.kakaoName ? (student.kakaoName === student.name ? "카톡 연결됨" : `카톡 ${student.kakaoName}`) : "카톡 이름 넣기"}
                       </button>
-                      <button
-                        type="button"
-                        className={`text-xs underline-offset-2 hover:underline ${student.allCare ? "font-bold text-accent" : "text-muted"}`}
-                        disabled={pending}
-                        aria-pressed={student.allCare}
-                        onClick={() => markAllCare([student.id], !student.allCare)}
-                      >
-                        {student.allCare ? "올케어반" : "올케어반 아님"}
-                      </button>
+                      {student.veteran === null ? (
+                        <button
+                          type="button"
+                          className={`text-xs underline-offset-2 hover:underline ${student.allCare ? "font-bold text-accent" : "text-muted"}`}
+                          disabled={pending}
+                          aria-pressed={student.allCare}
+                          onClick={() => markAllCare([student.id], !student.allCare)}
+                        >
+                          {student.allCare ? "올케어반" : "올케어반 아님"}
+                        </button>
+                      ) : (
+                        <span className={`text-xs ${student.allCare ? "font-bold text-accent" : "text-muted"}`} title="SD 회원정보의 보훈대상 여부로 정해집니다">
+                          {student.veteran ? "보훈 · 올케어반 아님" : "올케어반"}
+                        </span>
+                      )}
                       <button
                         type="button"
                         className="text-xs text-muted underline-offset-2 hover:underline"

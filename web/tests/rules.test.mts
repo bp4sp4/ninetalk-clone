@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addDays, blankLeft, careBroken, commonValues, dayWordProblem, examOver, fillTemplate, forStudent, manualMatches, RULE_INFO, RULE_KINDS, targetsOn, takenByOther, tokensFor, tokenValues, unknownTokens, weekday, withObject, type RuleKind } from "../lib/auto/rules.ts";
+import { addDays, blankLeft, careBroken, careOf, veteransOf, weekNotes, commonValues, dayWordProblem, examOver, fillTemplate, forStudent, manualMatches, RULE_INFO, RULE_KINDS, targetsOn, takenByOther, tokensFor, tokenValues, unknownTokens, weekday, withObject, type RuleKind } from "../lib/auto/rules.ts";
 import { isSendTime, phaseOf, sendAtFor } from "../lib/auto/schedule.ts";
 import { parseSnapshot, type Snapshot } from "../lib/sd/types.ts";
 
@@ -218,4 +218,23 @@ test("a hand-written message names one exam or one week, and only its courses", 
   assert.deepEqual(fill("{시험}", "2027-04-08").missing, ["{시험}"]);
   // Weeks 1 and 2 are both open on 12-31; week 1 closes first, and one course attended it.
   assert.equal(fill("{주차} {과목} {출석마감}", "2026-12-31").text, "1주차 사회복지학개론, 아동복지론 1월 6일(수)");
+});
+
+test("올케어반: everybody but 보훈대상자 from the SD site; marks by hand only where it says nothing", () => {
+  const s = snap([course({ id: 10, studentId: 1, veteran: true }), course({ id: 11, studentId: 2, veteran: false }), course({ id: 12, studentId: 3 }), course({ id: 13, studentId: 4 }), course({ id: 14, studentId: 1, veteran: false })]);
+  assert.deepEqual(s.courses.map((c) => c.veteran), [true, false, null, null, false]);
+  assert.deepEqual([...veteransOf(s.courses)], [[1, true], [2, false]]); // one course saying 보훈 is enough
+  // Marked by hand: 1 (보훈, so not), 3 (the SD site says nothing, so yes). 2 is not marked but in 올케어반.
+  assert.deepEqual([...careOf(s.courses, new Set([1, 3]))].sort(), [2, 3]);
+});
+
+test("week notes: exam weeks and dates from the SD site, missed weeks opened so far", () => {
+  const s = snap([course()], [[10, 1, 3]]);
+  const notes = { midWeek: 8, midDates: "2/11~2/15", finalWeek: 15, finalDates: "4/1~4/5" };
+  assert.deepEqual(weekNotes(s.courses[0], "2027-01-14"), { ...notes, missed: [2, 4] });
+  assert.deepEqual(weekNotes(s.courses[0], "2026-12-24"), { ...notes, missed: [] });
+  // Exam dates moved for a holiday: shown as the SD site has them now.
+  const moved = parseSnapshot({ ...raw([course()]), semesters: [{ ...semester, midStart: "2027-02-18 18:00:00", midEnd: "2027-02-22 17:00:00", finalStart: null, finalEnd: null }] });
+  assert.ok(moved);
+  assert.deepEqual(weekNotes(moved.courses[0], "2027-01-01"), { midWeek: 8, midDates: "2/18~2/22", finalWeek: 15, finalDates: null, missed: [1, 2] });
 });

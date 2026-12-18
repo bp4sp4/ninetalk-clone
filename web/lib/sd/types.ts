@@ -27,6 +27,8 @@ export type Course = {
   statusName: string;
   midTaken: boolean;
   finalTaken: boolean;
+  /** The SD site's 보훈대상 여부; null when the office does not say (an older mini PC file). */
+  veteran: boolean | null;
   semester: Semester;
   weeks: Week[];
 };
@@ -133,6 +135,7 @@ export function parseSnapshot(body: unknown): Snapshot | null {
         statusName: text(item.statusName),
         midTaken: EXAM_TAKEN.has(text(item.mid)),
         finalTaken: EXAM_TAKEN.has(text(item.final)),
+        veteran: typeof item.veteran === "boolean" ? item.veteran : null,
         semester,
         weeks: (weeks.get(semester.id) ?? []).map((week) => ({ ...week, attended: done?.has(week.num) ?? false })),
       };

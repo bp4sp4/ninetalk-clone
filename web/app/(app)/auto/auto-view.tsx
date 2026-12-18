@@ -48,7 +48,7 @@ export function AutoView({ rules, runs, limit, allCareCount, sender, problem }: 
     const on = rule.enabledAt !== null;
     if (!on && open === rule.kind && unsaved) return setNotice({ tone: "error", text: "고친 문구가 아직 저장되지 않았습니다. 저장한 뒤 켜 주세요." });
     const care = rule.text.includes(CARE_START)
-      ? `\n\n문구에 올케어반만 받는 부분이 있습니다. 지금 올케어반으로 표시한 학생은 ${allCareCount}명이고, 나머지 학생에게는 그 부분이 빠집니다. 표시는 학생 화면에서 합니다.`
+      ? `\n\n문구에 올케어반만 받는 부분이 있습니다. 지금 올케어반 학생은 ${allCareCount}명이고, 나머지 학생(보훈대상자)에게는 그 부분이 빠집니다. 올케어반은 SD 회원정보의 보훈대상 여부로 정해지고, SD가 알려 주지 않는 학생만 학생 화면에서 표시합니다.`
       : "";
     const yes = on || (await ask({ title: `${withObject(info.label)} 자동으로 보낼까요?`, body: `${info.when} ${rule.time}에 카톡이 나갑니다.\n그때는 다시 묻지 않으니 문구와 받는 학생을 먼저 확인해 주세요.${care}`, yes: "켜기" }));
     if (yes) run(() => setRuleEnabled(rule.kind, !on));
