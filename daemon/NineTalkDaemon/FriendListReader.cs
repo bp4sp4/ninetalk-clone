@@ -356,6 +356,45 @@ static class FriendListReader
             ? new Point((int)((AvatarRight + 24) * s), (row.Top + row.Bottom) / 2)
             : null;
 
+    /// <summary>
+    /// The names in a list capture, found by their dark text right of the pictures rather than by the pictures
+    /// (a nearly white picture is not seen), each with what PaddleOCR reads it as. A line that could not be read
+    /// (too tall: a name with a dark emoji right under it) is there with no readings. Null when PaddleOCR is not loaded.
+    /// </summary>
+    public static List<IReadOnlyList<string>>? ReadNameLines(Bitmap image, double s)
+    {
+        if (Paddle is not PaddleRec paddle) return null;
+        var page = Analyze(image, s);
+        int nameLeft = (int)(NameLeft * s), right = page.Width - (int)(4 * s), gap = (int)(3 * s);
+        var lines = new List<IReadOnlyList<string>>();
+        int first = -1, last = -1;
+        for (int y = 0; y < page.Height; y++)
+        {
+            if (DarkRow(y)) { if (first < 0) first = y; last = y; }
+            else if (first >= 0 && y - last > gap) { Add(first, last); first = -1; }
+        }
+        if (first >= 0) Add(first, last);
+        return lines;
+
+        bool DarkRow(int y)
+        {
+            for (int x = nameLeft; x < right; x++)
+            {
+                int p = page.Pixels[y * page.Width + x];
+                if ((((p >> 16) & 255) * 299 + ((p >> 8) & 255) * 587 + (p & 255) * 114) / 1000 < NameMaxLuminance) return true;
+            }
+            return false;
+        }
+
+        void Add(int top, int bottom)
+        {
+            int height = bottom - top + 1;
+            if (height < 6 * s) return; // a dot, not a line of text
+            var guess = height > 28 * s ? null : ReadName(paddle, page, Rectangle.FromLTRB(nameLeft, top - gap, right, bottom + 1 + gap));
+            lines.Add(guess?.Candidates ?? Array.Empty<string>());
+        }
+    }
+
     static Page Analyze(Bitmap image, double s)
     {
         int w = image.Width, h = image.Height;
