@@ -76,11 +76,27 @@ static class KakaoSender
                 try
                 {
                     using var list = Capture.Child(kakao.Main, kakao.FriendSearchList);
-                    var lines = list is null ? new List<OcrLine>() : await Ocr.RecognizeAsync(list, 2f);
-                    int named = lines.Count(line => KakaoNames.Same(line.Text, name));
-                    int near = lines.Count(line => !KakaoNames.Same(line.Text, name) && OneLetterOff(line.Text, name));
-                    log($"  검색 결과에 사진이 보이지 않아 글자로 읽음: 줄 {lines.Count}개, 이름과 같은 줄 {named}개, 한 글자만 다른 줄 {near}개");
-                    rows = named > 0 ? named + near : 0;
+                    // PaddleOCR first, as at friend import: Windows OCR reads 복 as 목, so "사복)" names never matched
+                    // (2026-12-18). Windows OCR still reads when PaddleOCR finds nothing (names drawn in another colour).
+                    // A line one letter off, or one not read at all, may be a second friend of the name: it counts too.
+                    int Rows(string how, IReadOnlyList<IReadOnlyList<string>> lines)
+                    {
+                        int named = lines.Count(read => read.Any(text => KakaoNames.Same(text, name)));
+                        int near = lines.Count(read => !read.Any(text => KakaoNames.Same(text, name)) && read.Any(text => OneLetterOff(text, name)));
+                        int unread = lines.Count(read => read.Count == 0);
+                        log($"  검색 결과에 사진이 보이지 않아 글자로 읽음({how}): 줄 {lines.Count}개, 이름과 같은 줄 {named}개, 한 글자만 다른 줄 {near}개, 못 읽은 줄 {unread}개");
+                        return named > 0 ? named + near + unread : 0;
+                    }
+                    if (list is not null)
+                    {
+                        try
+                        {
+                            if (FriendListReader.ReadNameLines(list, s) is { } precise) rows = Rows("정밀 인식", precise);
+                        }
+                        catch (Exception ex) { log("  정밀 인식이 멈춤: " + ex.GetType().Name); }
+                        if (rows == 0)
+                            rows = Rows("예비 인식", (await Ocr.RecognizeAsync(list, 2f)).Select(line => (IReadOnlyList<string>)new[] { line.Text }).ToList());
+                    }
                 }
                 catch (Exception ex) { log("  검색 결과를 글자로 읽지 못함: " + ex.GetType().Name); }
             }
