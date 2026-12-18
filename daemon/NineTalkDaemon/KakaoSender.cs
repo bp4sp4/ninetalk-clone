@@ -59,12 +59,30 @@ static class KakaoSender
             int rows = await CountSearchRowsAsync(kakao, s, ct);
             // KakaoTalk can draw the results late when busy: an empty result is looked at a few more times
             // before the friend counts as not found.
+            // With thousands of friends the search takes seconds (it found nobody after 2 s for two friends who were
+            // there, 2026-12-18): up to ~5.5 s, as the name check at friend import waits.
             bool retried = false;
-            for (int retry = 0; rows == 0 && retry < 3; retry++)
+            for (int retry = 0; rows == 0 && retry < 8; retry++)
             {
                 retried = true;
                 await Task.Delay(500, ct);
                 rows = await CountSearchRowsAsync(kakao, s, ct);
+            }
+            // Rows are counted by their pictures; a picture that is nearly white is not seen. Then the names are read:
+            // lines that are this very name count. A line one letter off may be a second friend of the name, misread:
+            // it counts, too, so two such friends end as duplicate_name, never as one.
+            if (rows == 0)
+            {
+                try
+                {
+                    using var list = Capture.Child(kakao.Main, kakao.FriendSearchList);
+                    var lines = list is null ? new List<OcrLine>() : await Ocr.RecognizeAsync(list, 2f);
+                    int named = lines.Count(line => KakaoNames.Same(line.Text, name));
+                    int near = lines.Count(line => !KakaoNames.Same(line.Text, name) && OneLetterOff(line.Text, name));
+                    log($"  검색 결과에 사진이 보이지 않아 글자로 읽음: 줄 {lines.Count}개, 이름과 같은 줄 {named}개, 한 글자만 다른 줄 {near}개");
+                    rows = named > 0 ? named + near : 0;
+                }
+                catch (Exception ex) { log("  검색 결과를 글자로 읽지 못함: " + ex.GetType().Name); }
             }
             // Results drawn late may also be drawn part by part: a count found on a retry is taken only after one
             // more look, and the larger count wins (one of two same-named friends must never pass as the only one).
@@ -310,6 +328,13 @@ static class KakaoSender
         bool closed = await CloseChatAsync(kakao, chat, job.Log);
         await job.User.GiveBackAsync();
         return closed;
+    }
+
+    /// <summary>Spaces aside, as long as the name and different in one letter only.</summary>
+    static bool OneLetterOff(string text, string name)
+    {
+        string a = string.Concat(text.Where(c => !char.IsWhiteSpace(c))), b = string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
+        return a.Length == b.Length && a.Zip(b).Count(pair => pair.First != pair.Second) == 1;
     }
 
     /// <summary>Empties the friend search and closes it, so the friend list shows again.</summary>

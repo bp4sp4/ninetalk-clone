@@ -131,8 +131,9 @@ async function call<T>(path: string, init?: RequestInit, timeoutMs = 4000): Prom
 
 export const getDaemonStatus = () => call<DaemonStatus>("/status", undefined, 3000);
 
-export const startFriendSync = (mode: Exclude<SyncMode, "Stop">, keyword?: string) =>
-  call<{ ok: boolean }>("/friends/synchronize", { method: "POST", body: JSON.stringify({ mode, option: keyword }) });
+/** known: names already registered; the Windows PC program (0.1.17+) does not look them up in KakaoTalk's search again. */
+export const startFriendSync = (mode: Exclude<SyncMode, "Stop">, keyword?: string, known?: string[]) =>
+  call<{ ok: boolean }>("/friends/synchronize", { method: "POST", body: JSON.stringify({ mode, option: keyword, known }) });
 
 export const stopFriendSync = () =>
   call<{ ok: boolean }>("/friends/synchronize", { method: "POST", body: JSON.stringify({ mode: "Stop" }) });

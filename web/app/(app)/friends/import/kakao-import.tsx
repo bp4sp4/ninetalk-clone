@@ -179,7 +179,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
         setNotice({ tone: "error", text: `카카오톡이 준비되지 않았습니다: ${DAEMON_STATE_LABELS[status.status] ?? status.status}` });
         return;
       }
-      await startFriendSync(mode, mode === "Start-search" ? keyword.trim() : undefined);
+      await startFriendSync(mode, mode === "Start-search" ? keyword.trim() : undefined, existingNames);
       setSyncKeyword(mode === "Start-search" ? keyword.trim() : null);
       setSyncCount(0);
       setCheckCount(null);

@@ -47,7 +47,7 @@ sealed class FriendSync
     }
 
     /// <summary>Starts a read. Returns null when started, otherwise the status that prevents it.</summary>
-    public string? TryStart(string keyword)
+    public string? TryStart(string keyword, IReadOnlyCollection<string> known)
     {
         lock (Starting)
         lock (gate)
@@ -65,7 +65,8 @@ sealed class FriendSync
             lastError = null;
             checkedCount = null;
             exact = qt is not null;
-            _ = Task.Run(() => Run(kakao, qt, keyword, cts));
+            var knownNames = known.Where(n => !string.IsNullOrWhiteSpace(n)).ToHashSet(StringComparer.Ordinal);
+            _ = Task.Run(() => Run(kakao, qt, keyword, knownNames, cts));
             return null;
         }
     }
@@ -77,7 +78,7 @@ sealed class FriendSync
 
     static string Plain(string name) => string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
 
-    async Task Run(KakaoWindow? kakao, QtKakao? qt, string keyword, CancellationTokenSource cts)
+    async Task Run(KakaoWindow? kakao, QtKakao? qt, string keyword, IReadOnlySet<string> known, CancellationTokenSource cts)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
         using var file = new StreamWriter(LogPath, append: false) { AutoFlush = true };
@@ -121,7 +122,7 @@ sealed class FriendSync
                 Write($"카카오톡 검색으로 이름 {names.Count}개 확인 시작");
                 try
                 {
-                    await FriendNameCheck.RunAsync(kakao!, names,
+                    await FriendNameCheck.RunAsync(kakao!, names, known,
                         (i, name) => { lock (gate) result[i] = name; }, n => { lock (gate) checkedCount = n; }, Write, cts.Token);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
