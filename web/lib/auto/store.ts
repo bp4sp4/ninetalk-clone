@@ -138,7 +138,7 @@ export function dueToday(snapshot: Snapshot, now: Date): Map<number, string> {
 export function audienceOf(rule: Rule, { courses, manager: managerName }: Pick<Snapshot, "courses" | "manager">, date: string, now?: string): Audience {
   const links = studentLinks();
   const off = autoOffStudents();
-  const allCare = allCareStudents();
+  const allCare = allCareStudents(courses);
   // unsure: it failed in a way that may still have reached the person (MAYBE_SENT in lib/daemon.ts).
   const sent = db.prepare(
     "SELECT r.status = 'failed' AS unsure FROM auto_sends s LEFT JOIN send_job_recipients r ON r.id = s.recipient_id WHERE s.notice_key = ? AND s.student_id = ?",

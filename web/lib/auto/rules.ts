@@ -91,6 +91,47 @@ export const unknownTokens = (text: string, allowed: readonly string[]): string[
 export const CARE_START = "{올케어반 시작}";
 export const CARE_END = "{올케어반 끝}";
 const CARE_PART = /\{올케어반 시작\}\n?([\s\S]*?)\{올케어반 끝\}\n?/g;
+/**
+ * The students in 올케어반: everybody but 보훈대상자, as the SD site says (2026-12-18). For a student it says nothing
+ * about (an office not yet sending it), the marks made by hand.
+ */
+export function careOf(courses: readonly Pick<Course, "studentId" | "veteran">[], marked: ReadonlySet<number>): Set<number> {
+  const veteran = veteransOf(courses);
+  const ids = new Set(courses.map((course) => course.studentId));
+  return new Set(
+    [...ids].filter((id) => {
+      const is = veteran.get(id);
+      return is === undefined ? marked.has(id) : !is;
+    }),
+  );
+}
+/** student id -> 보훈대상자 or not; left out when the SD site does not say. One course saying yes is enough. */
+export function veteransOf(courses: readonly Pick<Course, "studentId" | "veteran">[]): Map<number, boolean> {
+  const veteran = new Map<number, boolean>();
+  for (const { studentId, veteran: is } of courses) if (is !== null) veteran.set(studentId, is || veteran.get(studentId) === true);
+  return veteran;
+}
+
+/**
+ * What the student list says about a course's weeks: its two exam weeks with their dates, and the weeks opened so far
+ * that were not attended. The SD site makes week 8 and the last week the exams (as its classroom does) and keeps the
+ * exam dates per semester: dates moved for a holiday show as they are, so the staff can see the change.
+ */
+export function weekNotes({ semester, weeks }: Pick<Course, "semester" | "weeks">, today: string) {
+  const exams = weeks.filter((week) => week.exam).sort((a, b) => a.num - b.num);
+  const span = (start: string | null, end: string | null) => {
+    const short = (value: string) => `${Number(value.slice(5, 7))}/${Number(value.slice(8, 10))}`;
+    return start ? `${short(start)}~${end ? short(end) : ""}` : null;
+  };
+  return {
+    midWeek: exams.length > 1 ? exams[0].num : null,
+    midDates: span(semester.midStart, semester.midEnd),
+    finalWeek: exams.length > 0 ? exams[exams.length - 1].num : null,
+    finalDates: span(semester.finalStart, semester.finalEnd),
+    missed: weeks.filter((week) => !week.exam && !week.attended && week.start <= today).map((week) => week.num).sort((a, b) => a - b),
+  };
+}
+
 /** The template for one student: with or without the 올케어반 parts. */
 export const forStudent = (template: string, allCare: boolean) =>
   template.includes(CARE_START) ? template.replace(CARE_PART, (_, part: string) => (allCare ? part : "")).trim() : template;

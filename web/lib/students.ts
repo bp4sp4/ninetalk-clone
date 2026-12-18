@@ -4,7 +4,8 @@ import { MAYBE_SENT } from "./daemon";
 import { db, getSetting, setSetting, transaction } from "./db";
 import { fetchStudents, OFFICE_ORIGIN, OfficeError, TOKEN_MARK } from "./office";
 import type { Payer } from "./payers";
-import { parseSnapshot, type Snapshot } from "./sd/types";
+import { careOf } from "./auto/rules";
+import { parseSnapshot, type Course, type Snapshot } from "./sd/types";
 
 export type StoredSnapshot = Snapshot & { fetchedAt: number };
 
@@ -98,8 +99,9 @@ export async function freshPayers(): Promise<Payer[] | null | undefined> {
 /** student id -> KakaoTalk friend name */
 export const studentLinks = () =>
   new Map((db.prepare("SELECT student_id, kakao_name FROM student_links").all() as { student_id: number; kakao_name: string }[]).map((row) => [row.student_id, row.kakao_name]));
-export const allCareStudents = () =>
-  new Set((db.prepare("SELECT student_id FROM student_all_care").all() as { student_id: number }[]).map((row) => row.student_id));
+/** The students of these courses in 올케어반: from the SD site's 보훈대상 여부, or marked by hand where it says nothing. */
+export const allCareStudents = (courses: readonly Course[]) =>
+  careOf(courses, new Set((db.prepare("SELECT student_id FROM student_all_care").all() as { student_id: number }[]).map((row) => row.student_id)));
 /** KakaoTalk name -> why not to write to it again without a look: it got something from this app today, or is about to. */
 export function messagedToday(): Map<string, string> {
   const rows = db
