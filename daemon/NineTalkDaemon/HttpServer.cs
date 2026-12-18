@@ -12,7 +12,7 @@ namespace NineTalkDaemon;
 sealed class HttpServer : IDisposable
 {
     public const int Port = 47301;
-    public const string Version = "0.1.16";
+    public const string Version = "0.1.17";
 
     static readonly JsonSerializerOptions Json = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -176,7 +176,7 @@ sealed class HttpServer : IDisposable
             case "Start-all":
             case "Start-search":
                 var keyword = body.Mode == "Start-search" ? body.Option?.Trim() ?? "" : "";
-                var refused = sync.TryStart(keyword);
+                var refused = sync.TryStart(keyword, body.Known ?? new List<string>());
                 if (refused is null) await Send(res, origin, 202, new { ok = true });
                 else await Send(res, origin, 409, new { ok = false, status = refused });
                 return;
@@ -322,5 +322,6 @@ sealed class HttpServer : IDisposable
         listener.Close();
     }
 
-    sealed record SyncRequest(string? Mode, string? Option);
+    /// <param name="Known">Names already registered: not looked up in KakaoTalk's search again (it takes 0.5~2 s a name).</param>
+    sealed record SyncRequest(string? Mode, string? Option, List<string>? Known);
 }

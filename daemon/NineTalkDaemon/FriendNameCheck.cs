@@ -12,9 +12,10 @@ static class FriendNameCheck
     const int NobodyMinMs = 800, NobodyFirstMs = 1500, NobodyMaxMs = 3000;
     const int TriesBeforeGivingUp = 10;
 
+    /// <param name="known">Names already registered, found in the search before: read exactly so, they are not looked up again.</param>
     /// <param name="update">Called with a friend's index and the name as it is now known.</param>
     /// <param name="progress">Called with the number of friends looked up so far.</param>
-    public static async Task RunAsync(KakaoWindow kakao, IReadOnlyList<FriendName> friends, Action<int, FriendName> update, Action<int> progress, Action<string> log, CancellationToken ct)
+    public static async Task RunAsync(KakaoWindow kakao, IReadOnlyList<FriendName> friends, IReadOnlySet<string> known, Action<int, FriendName> update, Action<int> progress, Action<string> log, CancellationToken ct)
     {
         if (friends.Count == 0) return;
         if (kakao.FriendSearchEdit == IntPtr.Zero || kakao.FriendSearchList == IntPtr.Zero)
@@ -24,7 +25,7 @@ static class FriendNameCheck
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var found = new Dictionary<int, (string Name, int Rows, bool Hidden)>();
         var missed = new List<int>();
-        int done = 0, corrected = 0, tried = 0, answers = 0, slowest = 0;
+        int done = 0, corrected = 0, skipped = 0, tried = 0, searchedFound = 0, answers = 0, slowest = 0;
         bool afterMiss = false; // the last search found nobody
         Bitmap? previous = null; // what the search list showed before the current search
         int previousRows = 0;
@@ -38,6 +39,18 @@ static class FriendNameCheck
                 if (!kakao.Ready || !kakao.MainShown || !kakao.FriendTabSelected) throw new InvalidOperationException("이름을 확인하는 도중 카카오톡 화면이 바뀌었습니다 (잠금/탭 이동).");
                 var name = same.Key.Name;
                 var guess = friends[same.First()].Guess;
+                if (known.Contains(name) && guess?.Hidden != true)
+                {
+                    // Registered before, so the search found it then. As many rows as were read: not flagged below.
+                    foreach (var i in same)
+                    {
+                        found[i] = (name, same.Count(), false);
+                        update(i, friends[i] with { Uncertain = false });
+                    }
+                    skipped += same.Count();
+                    progress(done += same.Count());
+                    continue;
+                }
                 // The longest first: "한평생" is found for "ㅁ한평생" too, so the shorter one proves nothing about it.
                 var candidates = guess is null ? new List<string> { name }
                     : guess.Sure ? guess.Candidates.ToList() : guess.Candidates.OrderByDescending(c => Plain(c).Length).ToList();
@@ -67,7 +80,9 @@ static class FriendNameCheck
                     update(i, hit is null ? friends[i] with { Uncertain = true } : friends[i] with { Name = hit, Uncertain = guess?.Hidden == true });
                 }
                 progress(done += same.Count());
-                if (++tried == TriesBeforeGivingUp && found.Count == 0)
+                if (hit is not null) searchedFound++;
+                // Names skipped as registered say nothing about whether the search works.
+                if (++tried == TriesBeforeGivingUp && searchedFound == 0)
                 {
                     // Nobody at all is found: the search cannot be used here, which says nothing about the names.
                     foreach (var i in missed) update(i, friends[i]);
@@ -78,7 +93,7 @@ static class FriendNameCheck
             // Read more often than KakaoTalk has friends of that name: one of them is somebody else, misread.
             foreach (var same in found.GroupBy(f => f.Value.Name).Where(g => g.Count() > g.Max(f => f.Value.Rows)))
                 foreach (var (i, f) in same) update(i, friends[i] with { Name = f.Name, Uncertain = true });
-            log($"이름 확인: {found.Count}명 확인, {corrected}개 고침, {missed.Count}명 검색에 없음, 가장 늦은 답 {slowest}ms, {clock.Elapsed.TotalSeconds:F0}초 걸림");
+            log($"이름 확인: {found.Count}명 확인 (이미 등록된 이름이라 검색하지 않은 {skipped}명 포함), {corrected}개 고침, {missed.Count}명 검색에 없음, 가장 늦은 답 {slowest}ms, {clock.Elapsed.TotalSeconds:F0}초 걸림");
         }
         finally
         {
