@@ -3,7 +3,7 @@ import { PanelSkeleton } from "@/components/page-header";
 import { dueToday, getRules, getSender } from "@/lib/auto/store";
 import { commonValues, RULE_INFO } from "@/lib/auto/rules";
 import { localDate, localMinute } from "@/lib/auto/schedule";
-import { getFriends } from "@/lib/data";
+import { getFriends, getGroups } from "@/lib/data";
 import { callName } from "@/lib/payers";
 import { isActive, veteransOf, weekNotes } from "@/lib/auto/rules";
 import { allCareStudents, autoOffStudents, currentSnapshot, loadProblem, messagedToday, refreshSnapshot, snapshotProblem, studentLinks } from "@/lib/students";
@@ -53,6 +53,9 @@ async function StudentsPanel() {
     if (taken.has(name) || guests.has(name)) continue;
     guests.set(name, { id: -id, loginId: "", name: callName(name), kakaoName: name, autoOff: false, allCare: false, veteran: null, weekNotes: {}, busy: messaged.get(name) ?? null, courses: [] });
   }
+  const friendGroups = (await getGroups())
+    .map(({ id, name }) => ({ id, name, names: friends.filter((friend) => friend.groupIds.includes(id)).map((friend) => friend.name) }))
+    .filter((group) => group.names.length > 0);
   // By hand, the 행정 절차 text is about the period that is open or comes next.
   const period = rules.find((rule) => rule.kind === "admin")!.periods.filter((item) => item.to >= today).sort((a, b) => a.from.localeCompare(b.from))[0];
   return (
@@ -60,6 +63,7 @@ async function StudentsPanel() {
       common={commonValues(getSender(snapshot.manager), period)}
       students={[...students.values()].sort((a, b) => a.name.localeCompare(b.name, "ko"))}
       guests={[...guests.values()]}
+      friendGroups={friendGroups}
       stale={snapshotProblem(snapshot) !== ""}
       groups={groupsOn(snapshot.courses, localMinute(now))} // from all weeks: the ones that closed are left out above
       friendNames={friends.map((friend) => friend.name)}

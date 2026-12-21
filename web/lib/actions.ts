@@ -41,11 +41,14 @@ export async function addFriends(names: string[], senderType: SenderType, groupI
   if (tooLong) return { ok: false, error: `이름이 너무 깁니다: ${tooLong.slice(0, 20)}…` };
 
   const targetGroup = groupId ? ownedIds("groups", user.id, [groupId])[0] : undefined;
+  if (groupId && !targetGroup) return { ok: false, error: "그룹을 찾을 수 없습니다." };
 
-  const existing = new Set(
-    (db.prepare("SELECT name FROM friends WHERE user_id = ?").all(user.id) as { name: string }[]).map((row) => row.name),
+  // The first of several with one name: a message goes to the name, so one is enough in a group.
+  const existing = new Map(
+    (db.prepare("SELECT id, name FROM friends WHERE user_id = ? ORDER BY id DESC").all(user.id) as { id: number; name: string }[]).map((row) => [row.name, row.id]),
   );
   const fresh = cleaned.filter((name) => !existing.has(name));
+  let joined = 0;
 
   transaction(() => {
     const insert = db.prepare("INSERT INTO friends (user_id, name, sender_type) VALUES (?, ?, ?) RETURNING id");
@@ -54,10 +57,21 @@ export async function addFriends(names: string[], senderType: SenderType, groupI
       const { id } = insert.get(user.id, name, senderType) as { id: number };
       if (targetGroup) join.run(targetGroup, id);
     }
+    // Pasted into a group: those already registered belong in it too.
+    if (targetGroup) {
+      const members = new Set(
+        (db.prepare("SELECT f.name FROM group_members m JOIN friends f ON f.id = m.friend_id WHERE m.group_id = ?").all(targetGroup) as { name: string }[]).map((row) => row.name),
+      );
+      for (const name of cleaned) if (existing.has(name) && !members.has(name)) joined += Number(join.run(targetGroup, existing.get(name)!).changes);
+    }
   });
 
   refresh();
   const skipped = cleaned.length - fresh.length;
+  if (targetGroup) {
+    const parts = [fresh.length > 0 && `새로 등록 ${fresh.length}명`, joined > 0 && `이미 등록된 친구 ${joined}명`].filter(Boolean);
+    return { ok: true, message: parts.length > 0 ? `그룹에 넣었습니다: ${parts.join(", ")}` : "모두 이미 이 그룹에 있습니다." };
+  }
   return { ok: true, message: `${fresh.length}명 추가${skipped ? `, 이미 있는 이름 ${skipped}명은 건너뜀` : ""}` };
 }
 
@@ -106,16 +120,26 @@ export async function deleteFriends(ids: number[]): Promise<ActionResult> {
 
 // ---------- groups ----------
 
-export async function createGroup(name: string): Promise<ActionResult> {
+/** Adds groups by name; `id` is the first new one. */
+export async function createGroups(names: string[]): Promise<ActionResult> {
   const user = await requireUser();
-  const trimmed = name.trim();
-  if (!trimmed || trimmed.length > 30) return { ok: false, error: "그룹 이름은 1~30자로 입력하세요." };
+  const wanted = Array.isArray(names) ? [...new Set(names.map((name) => String(name).trim()))] : [];
+  if (wanted.length === 0 || wanted.length > 20 || wanted.some((name) => !name || name.length > 30)) return { ok: false, error: "그룹 이름은 1~30자로 입력하세요." };
+  const taken = new Set((db.prepare("SELECT name FROM groups WHERE user_id = ?").all(user.id) as { name: string }[]).map((row) => row.name));
+  const fresh = wanted.filter((name) => !taken.has(name));
+  if (fresh.length === 0) return { ok: false, error: `‘${wanted[0]}’ 그룹이 이미 있습니다.` };
 
-  const { n } = db.prepare("SELECT coalesce(max(sort_order), -1) + 1 AS n FROM groups WHERE user_id = ?").get(user.id) as { n: number };
-  const { c } = db.prepare("SELECT count(*) AS c FROM groups WHERE user_id = ?").get(user.id) as { c: number };
-  db.prepare("INSERT INTO groups (user_id, name, sort_order, is_default) VALUES (?, ?, ?, ?)").run(user.id, trimmed, n, c === 0 ? 1 : 0);
+  let first: number | undefined;
+  transaction(() => {
+    let { n } = db.prepare("SELECT coalesce(max(sort_order), -1) + 1 AS n FROM groups WHERE user_id = ?").get(user.id) as { n: number };
+    const insert = db.prepare("INSERT INTO groups (user_id, name, sort_order) VALUES (?, ?, ?) RETURNING id");
+    for (const name of fresh) {
+      const { id } = insert.get(user.id, name, n++) as { id: number };
+      first ??= id;
+    }
+  });
   refresh();
-  return { ok: true };
+  return { ok: true, id: first };
 }
 
 export async function renameGroup(id: number, name: string): Promise<ActionResult> {
@@ -123,6 +147,7 @@ export async function renameGroup(id: number, name: string): Promise<ActionResul
   const trimmed = name.trim();
   if (!trimmed || trimmed.length > 30) return { ok: false, error: "그룹 이름은 1~30자로 입력하세요." };
   if (ownedIds("groups", user.id, [id]).length === 0) return { ok: false, error: "그룹을 찾을 수 없습니다." };
+  if (db.prepare("SELECT 1 FROM groups WHERE user_id = ? AND name = ? AND id != ?").get(user.id, trimmed, id)) return { ok: false, error: `‘${trimmed}’ 그룹이 이미 있습니다.` };
   db.prepare("UPDATE groups SET name = ? WHERE id = ?").run(trimmed, id);
   refresh();
   return { ok: true };
@@ -132,13 +157,7 @@ export async function deleteGroup(id: number): Promise<ActionResult> {
   const user = await requireUser();
   if (ownedIds("groups", user.id, [id]).length === 0) return { ok: false, error: "그룹을 찾을 수 없습니다." };
   transaction(() => {
-    const wasDefault = (db.prepare("SELECT is_default FROM groups WHERE id = ?").get(id) as { is_default: number }).is_default;
     db.prepare("DELETE FROM groups WHERE id = ?").run(id);
-    if (wasDefault) {
-      db.prepare(
-        "UPDATE groups SET is_default = 1 WHERE id = (SELECT id FROM groups WHERE user_id = ? ORDER BY sort_order, id LIMIT 1)",
-      ).run(user.id);
-    }
   });
   refresh();
   return { ok: true, message: "그룹을 삭제했습니다. 친구는 남아 있습니다." };
@@ -160,17 +179,6 @@ export async function moveGroup(id: number, direction: "up" | "down"): Promise<A
   return { ok: true };
 }
 
-export async function setDefaultGroup(id: number): Promise<ActionResult> {
-  const user = await requireUser();
-  if (ownedIds("groups", user.id, [id]).length === 0) return { ok: false, error: "그룹을 찾을 수 없습니다." };
-  transaction(() => {
-    db.prepare("UPDATE groups SET is_default = 0 WHERE user_id = ?").run(user.id);
-    db.prepare("UPDATE groups SET is_default = 1 WHERE id = ?").run(id);
-  });
-  refresh();
-  return { ok: true };
-}
-
 export async function addToGroup(groupId: number, friendIds: number[]): Promise<ActionResult> {
   const user = await requireUser();
   if (ownedIds("groups", user.id, [groupId]).length === 0) return { ok: false, error: "그룹을 찾을 수 없습니다." };
@@ -181,6 +189,24 @@ export async function addToGroup(groupId: number, friendIds: number[]): Promise<
   });
   refresh();
   return { ok: true, message: `${owned.length}명을 그룹에 넣었습니다.` };
+}
+
+/** Out of one group and into another in one step: a lead that got further. */
+export async function moveToGroup(fromId: number, toId: number, friendIds: number[]): Promise<ActionResult> {
+  const user = await requireUser();
+  if (fromId === toId || ownedIds("groups", user.id, [fromId, toId]).length !== 2) return { ok: false, error: "그룹을 찾을 수 없습니다." };
+  const owned = ownedIds("friends", user.id, friendIds);
+  transaction(() => {
+    const leave = db.prepare("DELETE FROM group_members WHERE group_id = ? AND friend_id = ?");
+    const join = db.prepare("INSERT OR IGNORE INTO group_members (group_id, friend_id) VALUES (?, ?)");
+    for (const id of owned) {
+      leave.run(fromId, id);
+      join.run(toId, id);
+    }
+  });
+  refresh();
+  const { name } = db.prepare("SELECT name FROM groups WHERE id = ?").get(toId) as { name: string };
+  return { ok: true, message: `${owned.length}명을 ‘${name}’ 그룹으로 옮겼습니다.` };
 }
 
 export async function removeFromGroup(groupId: number, friendIds: number[]): Promise<ActionResult> {
@@ -239,9 +265,11 @@ export async function createSendJob(formData: FormData): Promise<ActionResult> {
 
   const recipientIds = [...ids];
   const placeholders = recipientIds.map(() => "?").join(",");
-  const recipients = db
-    .prepare(`SELECT id, name, sender_type FROM friends WHERE user_id = ? AND id IN (${placeholders}) ORDER BY name`)
+  const rows = db
+    .prepare(`SELECT id, name, sender_type FROM friends WHERE user_id = ? AND id IN (${placeholders}) ORDER BY name, id`)
     .all(user.id, ...recipientIds) as { id: number; name: string; sender_type: SenderType }[];
+  // Registered twice under one name it is still one chat: it must not get the message twice.
+  const recipients = rows.filter((row, index) => row.name !== rows[index - 1]?.name);
 
   const firstLine = (honorific.split(/\r?\n/)[0] || (files.some((file) => !isImageType(file.type)) ? "파일 메시지" : "이미지 메시지")).replaceAll(NAME_TOKEN, "○○").slice(0, 40);
 

@@ -8,6 +8,7 @@ import { useConfirm } from "@/components/confirm-sheet";
 import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
 import { CARE_END, CARE_START, careBroken, dayWordProblem, fillTemplate, forStudent, manualMatches, TOKENS, tokenValues, unknownTokens } from "@/lib/auto/rules";
+import { usePick } from "@/lib/pick";
 import { findPayer, friendsOfStudents, type Payer } from "@/lib/payers";
 import type { Course } from "@/lib/sd/types";
 import type { Wish } from "@/lib/office";
@@ -26,6 +27,7 @@ const CONDITIONS = {
 } as const;
 type Condition = keyof typeof CONDITIONS;
 
+const NOBODY: string[] = [];
 const DEFAULT_TEXT = "{이름}님, 안녕하세요. 한평생교육원입니다.\n";
 
 const REASON_STYLE: Record<Reason, string> = {
@@ -40,6 +42,7 @@ const WISH_LABELS: Partial<Record<Wish, string>> = { shorter: "더 짧게", soft
 export function StudentsView({
   students,
   guests,
+  friendGroups,
   groups,
   stale,
   friendNames,
@@ -54,6 +57,8 @@ export function StudentsView({
   students: Student[];
   /** Registered KakaoTalk friends who are not among the students; ids below zero. */
   guests: Student[];
+  /** The groups made on the 가망·그룹 page, with KakaoTalk names. */
+  friendGroups: { id: number; name: string; names: string[] }[];
   /** Who needs a message today, by reason. */
   groups: Group[];
   /** The list is too old for automatic sending. */
@@ -95,10 +100,16 @@ export function StudentsView({
   const [imageFirst, setImageFirst] = useState(false);
   /** The reason whose students are shown; null: everybody. */
   const [reason, setReason] = useState<Reason | null>(null);
+  /** The people of a friend group, or the ones picked on the 가망·그룹 page: only they are shown. */
+  const [picked, setPicked] = useState<{ groupId: number | null; title: string; names: Set<string>; from: string[] | null } | null>(null);
+  /** Picked and not ticked yet: the list may still be the one from before they were registered. */
+  const [toTick, setToTick] = useState<Set<string>>(new Set());
   /** The text the AI wrote last and the one it replaced. */
   const [written, setWritten] = useState<{ text: string; before: string } | null>(null);
   /** Every text the AI wrote for the open card: none of them stays when it closes. */
   const [aiTexts, setAiTexts] = useState<string[]>([]);
+  /** What the AI just wrote, and for which card. */
+  const [arrivedText, setArrivedText] = useState<{ reason: Reason; text: string; before: string } | null>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
 
   // A reason that is gone (the day is over, everybody has attended): nobody, not everybody.
@@ -126,17 +137,42 @@ export function StudentsView({
       ]),
     );
   }, [students, guests, semester, lecture, condition, notes]);
+  if (arrivedText) {
+    setArrivedText(null);
+    // The card may have been closed meanwhile: then the text is not for whoever is shown now.
+    if (arrivedText.reason === reason) {
+      setEdited({});
+      setWritten({ text: arrivedText.text, before: arrivedText.before });
+      setAiTexts((texts) => [...texts, arrivedText.text]);
+      setTemplate(arrivedText.text);
+    }
+  }
+  // The group was changed while this page was in the background: whoever left it is not written to any more.
+  const live = picked?.groupId ? (friendGroups.find((item) => item.id === picked.groupId)?.names ?? NOBODY) : null;
+  if (picked && live && live !== picked.from) {
+    const names = new Set(live);
+    const left = new Set([...students, ...guests].filter((student) => student.kakaoName !== null && picked.names.has(student.kakaoName) && !names.has(student.kakaoName)).map((student) => student.id));
+    setPicked({ ...picked, names, from: live });
+    setSelected((current) => new Set([...current].filter((id) => !left.has(id))));
+    setToTick((current) => new Set([...[...current].filter((name) => names.has(name)), ...live.filter((name) => !picked.names.has(name))]));
+  }
+  const arrived = toTick.size > 0 ? [...students, ...guests].filter((student) => student.kakaoName !== null && toTick.has(student.kakaoName)) : [];
+  if (arrived.length > 0) {
+    setSelected((current) => new Set([...current, ...arrived.map((student) => student.id)]));
+    setToTick((current) => new Set([...current].filter((name) => !arrived.some((student) => student.kakaoName === name))));
+  }
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     // They have no courses: shown while no filter about courses is on.
     const others = !group && !semester && !lecture && (condition === "all" || condition === "guest") ? guests : [];
     return [...students.filter((student) => coursesOf.get(student.id)!.length > 0), ...others].filter(
-      (student) => (!q || `${student.name} ${student.loginId} ${student.kakaoName ?? ""}`.toLowerCase().includes(q)),
+      (student) => (!picked || (student.kakaoName !== null && picked.names.has(student.kakaoName))) && (!q || `${student.name} ${student.loginId} ${student.kakaoName ?? ""}`.toLowerCase().includes(q)),
     );
-  }, [students, guests, coursesOf, query, group, semester, lecture, condition]);
+  }, [students, guests, coursesOf, query, group, semester, lecture, condition, picked]);
 
   // Only people still in the list: nobody is messaged because of a check mark hidden by a filter.
   const receivers = visible.filter((student) => selected.has(student.id) && student.kakaoName);
+  const busyReceivers = receivers.filter((student) => student.busy);
   const textOf = (student: Student) => {
     const own = edited[student.id];
     if (own !== undefined) return { text: own, missing: [] as string[] };
@@ -163,7 +199,7 @@ export function StudentsView({
     });
   // "모두 선택" among everybody takes the students only: friends can be family, so they are ticked one by one or under
   // their own filter.
-  const selectable = visible.filter((student) => student.kakaoName && (condition === "guest" || student.id > 0));
+  const selectable = visible.filter((student) => student.kakaoName && (picked || condition === "guest" || student.id > 0));
   const careable = receivers.filter((student) => student.id > 0 && student.veteran === null);
   const payerOfGuest = useMemo(() => new Map(guests.map((guest) => [guest.id, findPayer(guest.kakaoName!, payers)?.how ?? null])), [guests, payers]);
   const guestKind = (id: number) => {
@@ -203,6 +239,33 @@ export function StudentsView({
     if (aiTexts.includes(template) || Object.values(FIRST_TEXT).includes(template)) setTemplate(DEFAULT_TEXT);
     setSelected(new Set());
   };
+  const closePicked = () => {
+    setPicked(null);
+    setToTick(new Set());
+    setSelected(new Set());
+  };
+  /** Shows only these people, all of them checked. */
+  const openPicked = (groupId: number | null, title: string, names: string[]) => {
+    if (reason) {
+      closeGroup();
+      setTemplate(DEFAULT_TEXT); // the text was about those students' courses
+    }
+    setQuery("");
+    setSemester("");
+    setLecture("");
+    setCondition("all");
+    setEdited({});
+    setSelected(new Set());
+    setPicked({ groupId, title, names: new Set(names), from: null });
+    setToTick(new Set(names));
+  };
+  const openFriendGroup = async (next: (typeof friendGroups)[number]) => {
+    if (picked?.groupId === next.id) return closePicked();
+    const count = Object.keys(edited).length;
+    if (count > 0 && !(await ask({ title: "받는 사람을 바꿀까요?", body: `${count}명에게 따로 고쳐 쓴 문구는 사라집니다.`, yes: "바꾸기" }))) return;
+    openPicked(next.id, next.name, next.names);
+  };
+  usePick((pick) => openPicked(pick.groupId, pick.title, pick.friends.map((friend) => friend.name)));
   /** Shows a reason's students with everybody checked who can get a message and gets or got none today. */
   const openGroup = async (next: Group) => {
     if (next.reason === reason) return closeGroup();
@@ -213,6 +276,8 @@ export function StudentsView({
     setSemester("");
     setLecture("");
     setCondition("all");
+    setPicked(null);
+    setToTick(new Set());
     setReason(next.reason);
     setSelected(new Set(students.filter((student) => ids.has(student.id) && student.kakaoName && !student.busy).map((student) => student.id)));
     setEdited({});
@@ -227,12 +292,7 @@ export function StudentsView({
     ai.setNotice(null);
     ai.run(async () => {
       const result = await draftText(reason, wish, template);
-      if (result.ok) {
-        setEdited({});
-        setWritten({ text: result.text, before: template });
-        setAiTexts((texts) => [...texts, result.text]);
-        setTemplate(result.text);
-      }
+      if (result.ok) setArrivedText({ reason, text: result.text, before: template });
       return result;
     });
   };
@@ -265,6 +325,7 @@ export function StudentsView({
       (result) => {
         // This page stays alive in the background: left selected, the same people could be messaged again by mistake.
         closeGroup();
+        closePicked();
         setEdited({});
         setFiles([]);
         router.push(`/jobs?send=${result.id}`);
@@ -343,8 +404,29 @@ export function StudentsView({
               </button>
             </div>
           )}
+          {picked && (
+            <div className="mb-3">
+              <div className="flex items-center gap-2">
+                <p className="mr-auto min-w-0 truncate text-[17px] font-bold">
+                  {friendGroups.find((item) => item.id === picked.groupId)?.name ?? picked.title} <span className="text-accent">{picked.names.size}명</span>
+                </p>
+                <button type="button" className="btn px-3 py-1.5 text-sm" disabled={pending} onClick={closePicked}>
+                  모두 보기
+                </button>
+              </div>
+              {toTick.size > 0 && <p className="mt-1.5 text-sm text-danger">{toTick.size}명은 카톡 친구 목록에 없어서 빠졌어요.</p>}
+              {busyReceivers.length > 0 && (
+                <p className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-warn">
+                  오늘 이미 보냈거나 보낼 사람이 {busyReceivers.length}명 있어요.
+                  <button type="button" className="font-medium underline underline-offset-2" onClick={() => busyReceivers.forEach((student) => toggle(student.id))}>
+                    빼기
+                  </button>
+                </p>
+              )}
+            </div>
+          )}
           <input className="input" type="search" placeholder="이름이나 아이디로 찾기" aria-label="학생 찾기" value={query} onChange={(event) => setQuery(event.target.value)} />
-          <div className="mt-2 grid grid-cols-2 gap-2">
+          <div className={picked ? "hidden" : "mt-2 grid grid-cols-2 gap-2"}>
             <select
               className="input"
               aria-label="학기"
@@ -368,7 +450,17 @@ export function StudentsView({
               ))}
             </select>
           </div>
-          <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="조건">
+          {friendGroups.length > 0 && !group && (
+            <div className="mt-3 flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto" role="group" aria-label="그룹">
+              <span className="mr-1 text-sm text-muted">그룹</span>
+              {friendGroups.map((item) => (
+                <button key={item.id} type="button" className="chip" aria-pressed={picked?.groupId === item.id} disabled={pending} onClick={() => openFriendGroup(item)}>
+                  {item.name} {new Set(item.names).size}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className={picked ? "hidden" : "mt-3 flex flex-wrap gap-1.5"} role="group" aria-label="조건">
             {Object.entries(CONDITIONS).map(([key, { label }]) => (
               <button key={key} type="button" className="chip" aria-pressed={condition === key} onClick={() => setCondition(key as Condition)}>
                 {label}
@@ -376,7 +468,7 @@ export function StudentsView({
             ))}
           </div>
 
-          {unlinked > 0 && (
+          {unlinked > 0 && !picked && (
             <div className="mt-4 rounded-2xl bg-warn-soft px-4 py-3.5 text-[15px] text-warn">
               <p className="font-medium">{unlinked}명은 카톡 이름을 몰라 아직 보낼 수 없어요</p>
               {matches.length > 0 ? (
@@ -418,7 +510,7 @@ export function StudentsView({
               checked={allSelected}
               onChange={selectAll}
             />
-            {condition === "all" && guests.length > 0 && !group ? "학생 모두 선택" : "모두 선택"}
+            {condition === "all" && guests.length > 0 && !group && !picked ? "학생 모두 선택" : "모두 선택"}
             <span className="ml-auto text-sm font-normal text-muted">
               {visible.length}명 중 <strong className="text-accent">{receivers.length}명</strong>
             </span>

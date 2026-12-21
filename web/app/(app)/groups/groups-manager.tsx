@@ -1,229 +1,485 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useConfirm } from "@/components/confirm-sheet";
 import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
-import {
-  addToGroup,
-  createGroup,
-  deleteGroup,
-  moveGroup,
-  removeFromGroup,
-  renameGroup,
-  setDefaultGroup,
-} from "@/lib/actions";
-import type { Friend, Group } from "@/lib/data";
+import { addFriends, addToGroup, createGroups, deleteGroup, moveGroup, moveToGroup, removeFromGroup, renameGroup, updateFriend } from "@/lib/actions";
+import type { Friend, Group, LastSent } from "@/lib/data";
+import { parseNames } from "@/lib/message";
+import { putPick } from "@/lib/pick";
 
-export function GroupsManager({ groups, friends }: { groups: Group[]; friends: Friend[] }) {
-  const { pending, notice, setNotice, run } = useAction();
-  const [newName, setNewName] = useState("");
-  const [selectedId, setSelectedId] = useState<number | null>(groups[0]?.id ?? null);
-  const [renaming, setRenaming] = useState<string | null>(null);
-  const [memberQuery, setMemberQuery] = useState("");
-  const [candidateQuery, setCandidateQuery] = useState("");
-  const [picked, setPicked] = useState<Set<number>>(new Set());
+const PAGE_SIZE = 100;
+const FOUND_MOST = 30;
+/** The usual way from a first question to a student; offered while there is no group yet. */
+const STARTERS = ["신규 문의", "상담 중", "등록 예정", "보류"];
 
-  const group = groups.find((item) => item.id === selectedId) ?? groups[0] ?? null;
+/** A group's id, or one of the two lists every friend is in. */
+type View = number | "all" | "none";
 
-  const members = useMemo(
-    () => (group ? friends.filter((friend) => friend.groupIds.includes(group.id)) : []),
-    [friends, group],
+function agoText(last: LastSent | undefined, today: string) {
+  if (!last) return "보낸 적 없음";
+  const { day, unsure } = last;
+  const days = Math.round((Date.parse(today) - Date.parse(day)) / 86_400_000);
+  const when = days <= 0 ? "오늘" : days === 1 ? "어제" : `${days}일 전`;
+  return unsure ? `${when} · 갔는지 확인 필요` : `${when} 보냄`;
+}
+
+/** Asks which group. Buttons, not a menu that acts at once: on Windows an arrow key alone changes a closed menu. */
+function GroupSheet({ title, groups, from, onChoose, onClose }: { title: string; groups: Group[]; /** The group they are in now, which they can also stay in. */ from: string | null; onChoose: (groupId: number, keep: boolean) => void; onClose: () => void }) {
+  const [keep, setKeep] = useState(false);
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (!dialog.open) dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="sheet"
+      aria-labelledby="group-sheet-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      <h2 id="group-sheet-title" className="text-xl leading-snug font-bold">
+        {title}
+      </h2>
+      <ul className="mt-4 max-h-[50vh] space-y-2 overflow-y-auto">
+        {groups.map((item) => (
+          <li key={item.id}>
+            <button type="button" className="btn min-h-12 w-full justify-between" onClick={() => onChoose(item.id, keep)}>
+              <span className="truncate">{item.name}</span>
+              <span className="text-sm font-normal text-muted">{item.memberCount}명</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {from !== null && (
+        <label className="mt-4 flex cursor-pointer items-center gap-3 text-[15px]">
+          <input type="checkbox" className="check" checked={keep} onChange={(event) => setKeep(event.target.checked)} />
+          <span>‘{from}’ 그룹에도 그대로 두기</span>
+        </label>
+      )}
+      <button type="button" className="btn mt-4 w-full" onClick={onClose}>
+        취소
+      </button>
+    </dialog>
   );
-  const candidates = useMemo(() => {
-    if (!group) return [];
-    const q = candidateQuery.trim().toLowerCase();
-    return friends.filter((friend) => !friend.groupIds.includes(group.id) && (!q || friend.name.toLowerCase().includes(q)));
-  }, [friends, group, candidateQuery]);
-  const shownMembers = members.filter((friend) => friend.name.toLowerCase().includes(memberQuery.trim().toLowerCase()));
+}
 
-  const select = (id: number) => {
-    setSelectedId(id);
+export function GroupsManager({
+  groups,
+  friends,
+  lastSent,
+  studentNames,
+  writePage,
+  today,
+}: {
+  groups: Group[];
+  friends: Friend[];
+  /** By KakaoTalk name. */
+  lastSent: Record<string, LastSent>;
+  /** KakaoTalk names of the students taking courses now. */
+  studentNames: string[];
+  /** Where a message to them is written: the plain page while there are no students to show. */
+  writePage: "/students" | "/compose";
+  today: string;
+}) {
+  const { pending, notice, setNotice, run } = useAction();
+  const { ask, sheet } = useConfirm();
+  const router = useRouter();
+
+  const [chosen, setChosen] = useState<View | null>(null);
+  const [newName, setNewName] = useState("");
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [oldestFirst, setOldestFirst] = useState(false);
+  const [visible, setVisible] = useState(PAGE_SIZE);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [adding, setAdding] = useState(false);
+  const [addQuery, setAddQuery] = useState("");
+  const [pasted, setPasted] = useState<string | null>(null);
+  /** The people a group is being chosen for. */
+  const [placing, setPlacing] = useState<{ ids: number[]; who: string } | null>(null);
+  const [memo, setMemo] = useState<{ id: number; text: string } | null>(null);
+
+  // The group shown may have been deleted.
+  const view: View = chosen !== null && (typeof chosen === "string" || groups.some((item) => item.id === chosen)) ? chosen : (groups[0]?.id ?? "all");
+  const group = typeof view === "number" ? groups.find((item) => item.id === view)! : null;
+  const place = group ? groups.indexOf(group) : -1;
+  const groupNames = useMemo(() => new Map(groups.map((item) => [item.id, item.name])), [groups]);
+  const students = useMemo(() => new Set(studentNames), [studentNames]);
+  const ungrouped = useMemo(() => friends.filter((friend) => friend.groupIds.length === 0).length, [friends]);
+
+  const people = useMemo(
+    () => friends.filter((friend) => (view === "all" ? true : view === "none" ? friend.groupIds.length === 0 : friend.groupIds.includes(view))),
+    [friends, view],
+  );
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const found = q ? people.filter((friend) => friend.name.toLowerCase().includes(q) || friend.memo.toLowerCase().includes(q)) : people;
+    return oldestFirst ? [...found].sort((a, b) => (lastSent[a.name]?.day ?? "").localeCompare(lastSent[b.name]?.day ?? "")) : found;
+  }, [people, query, oldestFirst, lastSent]);
+  const found = useMemo(() => {
+    const q = addQuery.trim().toLowerCase();
+    return q && group ? friends.filter((friend) => !friend.groupIds.includes(group.id) && friend.name.toLowerCase().includes(q)) : [];
+  }, [friends, group, addQuery]);
+
+  // Only people in the list now: nobody is moved or written to because of a check mark that is out of sight.
+  const checked = shown.filter((friend) => selected.has(friend.id));
+  const allChecked = shown.length > 0 && checked.length === shown.length;
+
+  const open = (next: View) => {
+    setChosen(next);
     setRenaming(null);
-    setPicked(new Set());
-    setMemberQuery("");
-    setCandidateQuery("");
+    setSelected(new Set());
+    setQuery("");
+    setVisible(PAGE_SIZE);
+    setAdding(false);
+    setAddQuery("");
+    setPasted(null);
+    setMemo(null);
+    setNotice(null);
   };
-
-  const togglePicked = (id: number) =>
-    setPicked((current) => {
+  const toggle = (id: number) =>
+    setSelected((current) => {
       const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (!next.delete(id)) next.add(id);
       return next;
     });
+  const create = (names: string[]) =>
+    run(
+      () => createGroups(names),
+      (result) => {
+        setNewName("");
+        open(result.id!);
+        setAdding(true);
+      },
+    );
+  const putIn = (toId: number, keep: boolean) => {
+    if (!placing) return;
+    const { ids } = placing;
+    setPlacing(null);
+    const done = () => setSelected((current) => new Set([...current].filter((id) => !ids.includes(id))));
+    if (group && !keep) run(() => moveToGroup(group.id, toId, ids), done);
+    else run(() => addToGroup(toId, ids), done);
+  };
+  const write = (receivers: Friend[]) => {
+    const whole = group !== null && receivers.length === people.length; // also when all were ticked
+    putPick({ groupId: whole ? group.id : null, title: whole ? group.name : group ? `${group.name}에서 고른 사람` : "고른 친구", friends: receivers.map(({ id, name }) => ({ id, name })) });
+    router.push(writePage);
+  };
+  const saveMemo = () => {
+    if (!memo) return;
+    const { id, text } = memo;
+    setMemo(null);
+    if ((friends.find((friend) => friend.id === id)?.memo ?? "") !== text.trim()) run(() => updateFriend(id, { memo: text.trim() }));
+  };
+
+  const others = groups.filter((item) => item.id !== group?.id);
+  const tab = (key: View, name: string, count: number) => (
+    <button
+      type="button"
+      aria-current={view === key ? "true" : undefined}
+      className={`flex min-h-11 w-full items-center gap-2 rounded-xl px-3.5 text-left text-[15px] ${view === key ? "bg-accent-soft font-bold text-accent" : "font-medium text-body hover:bg-fill"}`}
+      onClick={() => open(key)}
+    >
+      <span className="min-w-0 flex-1 truncate">{name}</span>
+      <span className="text-sm font-normal">{count}명</span>
+    </button>
+  );
+  const names = pasted === null ? [] : parseNames(pasted);
 
   return (
     <div>
+      {sheet}
+      {placing && (
+        <GroupSheet
+          title={group ? `${placing.who}을 어느 그룹으로 옮길까요?` : `${placing.who}을 어느 그룹에 넣을까요?`}
+          groups={others}
+          from={group?.name ?? null}
+          onChoose={putIn}
+          onClose={() => setPlacing(null)}
+        />
+      )}
       <NoticeBar notice={notice} onClose={() => setNotice(null)} />
-
-      <div className="grid gap-5 lg:grid-cols-[18rem_1fr]">
-        <section className="card p-4">
+      <div className="grid items-start gap-4 lg:grid-cols-[17rem_minmax(0,1fr)]">
+        <section className="card p-4 lg:sticky lg:top-6" aria-label="그룹 고르기">
+          <ul className="max-h-[50vh] space-y-1 overflow-y-auto">
+            {groups.map((item) => (
+              <li key={item.id}>{tab(item.id, item.name, item.memberCount)}</li>
+            ))}
+          </ul>
+          {groups.length === 0 && (
+            <div className="rounded-2xl bg-accent-soft p-4 text-[15px]">
+              <p className="font-bold">아직 그룹이 없어요</p>
+              <p className="mt-1 text-sm text-body">가망 관리에 많이 쓰는 그룹 {STARTERS.length}개를 한 번에 만들 수 있어요. 이름은 나중에 바꿀 수 있어요.</p>
+              <button type="button" className="btn btn-primary mt-3 w-full whitespace-normal" disabled={pending} onClick={() => create(STARTERS)}>
+                {STARTERS.join(" · ")} 만들기
+              </button>
+            </div>
+          )}
           <form
-            className="mb-4 flex gap-2"
+            className="mt-3 flex gap-2"
             onSubmit={(event) => {
               event.preventDefault();
-              run(() => createGroup(newName), () => setNewName(""));
+              if (newName.trim()) create([newName]);
             }}
           >
-            <input className="input" placeholder="새 그룹 이름" value={newName} maxLength={30} onChange={(event) => setNewName(event.target.value)} />
-            <button type="submit" className="btn btn-primary shrink-0" disabled={pending || !newName.trim()}>
+            <input className="input min-w-0" placeholder="새 그룹 이름" aria-label="새 그룹 이름" value={newName} maxLength={30} onChange={(event) => setNewName(event.target.value)} />
+            <button type="submit" className="btn shrink-0" disabled={pending || !newName.trim()}>
               만들기
             </button>
           </form>
-
-          {groups.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted">그룹을 먼저 만들어 주세요.</p>
-          ) : (
-            <ul className="space-y-1">
-              {groups.map((item, index) => (
-                <li key={item.id}>
-                  <div
-                    className={`group flex items-center gap-2 rounded-xl px-3 py-2 text-sm ${
-                      item.id === group?.id ? "bg-foreground text-white" : "hover:bg-fill"
-                    }`}
-                  >
-                    <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => select(item.id)}>
-                      <span className="truncate font-medium">{item.name}</span>
-                      {item.isDefault && <span className="rounded bg-kakao px-1.5 text-[10px] font-bold text-kakao-ink">기본</span>}
-                      <span className="ml-auto text-xs opacity-70">{item.memberCount}명</span>
-                    </button>
-                    <span className="flex shrink-0 flex-col text-[10px] leading-none opacity-60">
-                      <button type="button" aria-label={`${item.name} 위로`} disabled={pending || index === 0} onClick={() => run(() => moveGroup(item.id, "up"))}>
-                        ▲
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`${item.name} 아래로`}
-                        disabled={pending || index === groups.length - 1}
-                        onClick={() => run(() => moveGroup(item.id, "down"))}
-                      >
-                        ▼
-                      </button>
-                    </span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
+          <div className="mt-3 space-y-1 border-t border-border pt-3">
+            {tab("all", "모든 카톡 친구", friends.length)}
+            {tab("none", "그룹 없는 친구", ungrouped)}
+          </div>
         </section>
 
-        {group && (
-          <section className="card min-w-0 p-5">
-            <div className="mb-5 flex flex-wrap items-center gap-2">
-              {renaming !== null ? (
-                <form
-                  className="flex flex-1 gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    run(() => renameGroup(group.id, renaming), () => setRenaming(null));
-                  }}
-                >
-                  <input className="input max-w-xs" value={renaming} autoFocus maxLength={30} onChange={(event) => setRenaming(event.target.value)} />
-                  <button type="submit" className="btn btn-primary" disabled={pending}>
-                    저장
-                  </button>
-                  <button type="button" className="btn" onClick={() => setRenaming(null)}>
-                    취소
-                  </button>
-                </form>
-              ) : (
+        <section className="card min-w-0 p-5" aria-label="그룹 사람들">
+          {renaming !== null && group ? (
+            <form
+              className="flex flex-wrap gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                run(() => renameGroup(group.id, renaming), () => setRenaming(null));
+              }}
+            >
+              <input className="input max-w-xs" aria-label="그룹 이름" value={renaming} autoFocus maxLength={30} onChange={(event) => setRenaming(event.target.value)} onKeyDown={(event) => event.key === "Escape" && setRenaming(null)} />
+              <button type="submit" className="btn btn-primary" disabled={pending || !renaming.trim()}>
+                저장
+              </button>
+              <button type="button" className="btn" onClick={() => setRenaming(null)}>
+                취소
+              </button>
+            </form>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="mr-auto text-xl font-bold">
+                {group ? group.name : view === "all" ? "모든 카톡 친구" : "그룹 없는 친구"} <span className="text-accent">{people.length}명</span>
+              </h2>
+              {group && (
                 <>
-                  <h2 className="mr-auto text-lg font-bold">
-                    {group.name} <span className="text-sm font-normal text-muted">{group.memberCount}명</span>
-                  </h2>
-                  <button type="button" className="btn" onClick={() => setRenaming(group.name)}>
-                    이름 변경
+                  <button type="button" className="btn" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+                    사람 넣기
                   </button>
-                  {!group.isDefault && (
-                    <button type="button" className="btn" disabled={pending} onClick={() => run(() => setDefaultGroup(group.id))}>
-                      기본 그룹으로
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn text-danger"
-                    disabled={pending}
-                    onClick={() => {
-                      if (confirm(`"${group.name}" 그룹을 삭제할까요? 친구 목록은 그대로 남습니다.`)) {
-                        run(() => deleteGroup(group.id), () => setSelectedId(null));
-                      }
-                    }}
-                  >
-                    삭제
+                  <button type="button" className="btn btn-primary" disabled={pending || people.length === 0} onClick={() => write(people)}>
+                    {people.length > 0 ? `${people.length}명 모두에게 카톡 쓰기` : "카톡 쓰기"}
                   </button>
                 </>
               )}
             </div>
-
-            <div className="grid gap-5 xl:grid-cols-2">
-              <div>
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold">그룹 멤버</h3>
-                  <input className="input max-w-40 py-1" placeholder="검색" value={memberQuery} onChange={(event) => setMemberQuery(event.target.value)} />
-                </div>
-                <ul className="max-h-[28rem] divide-y divide-border/60 overflow-y-auto rounded-xl border border-border">
-                  {shownMembers.length === 0 && <li className="p-6 text-center text-sm text-muted">멤버가 없습니다.</li>}
-                  {shownMembers.map((friend) => (
-                    <li key={friend.id} className="flex items-center justify-between px-3 py-2 text-sm">
-                      <span>
-                        {friend.name}
-                        <span className="ml-2 text-xs text-muted">{friend.senderType === "Honorific" ? "존댓말" : "반말"}</span>
-                      </span>
-                      <button
-                        type="button"
-                        className="text-xs text-muted hover:text-danger"
-                        disabled={pending}
-                        onClick={() => run(() => removeFromGroup(group.id, [friend.id]))}
-                      >
-                        빼기
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div>
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold">친구 추가</h3>
-                  <input className="input max-w-40 py-1" placeholder="검색" value={candidateQuery} onChange={(event) => setCandidateQuery(event.target.value)} />
-                </div>
-                <ul className="max-h-[24rem] divide-y divide-border/60 overflow-y-auto rounded-xl border border-border">
-                  {candidates.length === 0 && (
-                    <li className="p-6 text-center text-sm text-muted">
-                      {friends.length === 0 ? "친구 관리에서 친구를 먼저 등록하세요." : "추가할 친구가 없습니다."}
-                    </li>
-                  )}
-                  {candidates.slice(0, 300).map((friend) => (
-                    <li key={friend.id}>
-                      <label className="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm hover:bg-fill">
-                        <input type="checkbox" checked={picked.has(friend.id)} onChange={() => togglePicked(friend.id)} />
-                        {friend.name}
-                      </label>
-                    </li>
-                  ))}
-                </ul>
-                <div className="mt-2 flex gap-2">
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={candidates.length === 0}
-                    onClick={() => setPicked(new Set(candidates.map((friend) => friend.id)))}
-                  >
-                    검색결과 전체 선택
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary ml-auto"
-                    disabled={pending || picked.size === 0}
-                    onClick={() => run(() => addToGroup(group.id, [...picked]), () => setPicked(new Set()))}
-                  >
-                    {picked.size}명 추가
-                  </button>
-                </div>
-              </div>
+          )}
+          {group && renaming === null && (
+            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-sm text-muted">
+              <button type="button" className="underline-offset-2 hover:underline" onClick={() => setRenaming(group.name)}>
+                이름 바꾸기
+              </button>
+              <button type="button" className="underline-offset-2 hover:underline disabled:opacity-40" disabled={pending || place === 0} onClick={() => run(() => moveGroup(group.id, "up"))}>
+                위로
+              </button>
+              <button type="button" className="underline-offset-2 hover:underline disabled:opacity-40" disabled={pending || place === groups.length - 1} onClick={() => run(() => moveGroup(group.id, "down"))}>
+                아래로
+              </button>
+              <button
+                type="button"
+                className="text-danger underline-offset-2 hover:underline"
+                disabled={pending}
+                onClick={async () => {
+                  if (await ask({ title: `‘${group.name}’ 그룹을 지울까요?`, body: "그룹만 없어지고, 카톡 친구와 메모는 그대로 남습니다.", yes: "지우기" })) run(() => deleteGroup(group.id), () => setChosen(null));
+                }}
+              >
+                그룹 지우기
+              </button>
             </div>
-          </section>
-        )}
+          )}
+
+          {group && adding && (
+            <div className="mt-4 rounded-2xl bg-accent-soft p-4">
+              {pasted === null ? (
+                <>
+                  <input className="input bg-surface" type="search" placeholder="넣을 사람 이름으로 찾기" aria-label="넣을 사람 찾기" autoFocus value={addQuery} onChange={(event) => setAddQuery(event.target.value)} />
+                  {addQuery.trim() !== "" && (
+                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                      {found.slice(0, FOUND_MOST).map((friend) => (
+                        <button key={friend.id} type="button" className="chip bg-surface" disabled={pending} onClick={() => run(() => addToGroup(group.id, [friend.id]))}>
+                          + {friend.name}
+                        </button>
+                      ))}
+                      {found.length === 0 && <p className="text-sm text-body">넣을 수 있는 친구가 없어요. 이미 이 그룹에 있거나, 아직 불러오지 않은 카톡 친구예요.</p>}
+                      {found.length > 1 && (
+                        <button
+                          type="button"
+                          className="btn btn-primary px-3 py-1.5 text-sm"
+                          disabled={pending}
+                          onClick={() => run(() => addToGroup(group.id, found.map((friend) => friend.id)), () => setAddQuery(""))}
+                        >
+                          찾은 {found.length}명 모두 넣기
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm font-medium text-accent">
+                    <button type="button" className="underline-offset-2 hover:underline" onClick={() => setPasted("")}>
+                      이름 여러 개 붙여 넣기
+                    </button>
+                    <button type="button" className="underline-offset-2 hover:underline" onClick={() => open("none")}>
+                      그룹 없는 친구에서 고르기
+                    </button>
+                    <Link href="/friends/import" className="underline-offset-2 hover:underline">
+                      카카오톡에서 새 친구 불러오기
+                    </Link>
+                  </div>
+                </>
+              ) : (
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    run(() => addFriends(names, "Honorific", group.id), () => setPasted(null));
+                  }}
+                >
+                  <textarea className="input min-h-32 bg-surface" aria-label="넣을 이름들" placeholder={"카톡에 보이는 이름을 한 줄에 한 명씩\n홍길동\n김철수"} autoFocus value={pasted} onChange={(event) => setPasted(event.target.value)} />
+                  <p className="mt-1.5 text-sm text-body">등록되지 않은 이름은 카톡 친구로 새로 등록합니다. 카톡에 보이는 이름과 똑같아야 보낼 수 있어요.</p>
+                  <div className="mt-2.5 flex gap-2">
+                    <button type="submit" className="btn btn-primary" disabled={pending || names.length === 0}>
+                      {names.length}명 넣기
+                    </button>
+                    <button type="button" className="btn bg-surface" onClick={() => setPasted(null)}>
+                      취소
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
+          <div className="mt-4 flex flex-wrap gap-2">
+            <input
+              className="input min-w-48 flex-1"
+              type="search"
+              placeholder="이름이나 메모로 찾기"
+              aria-label="이 목록에서 찾기"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setVisible(PAGE_SIZE);
+              }}
+            />
+            <button type="button" className="chip min-h-11" aria-pressed={oldestFirst} onClick={() => setOldestFirst(!oldestFirst)}>
+              연락한 지 오래된 순
+            </button>
+          </div>
+
+          {shown.length > 0 && (
+            <div className="sticky top-0 z-10 mt-3 flex min-h-13 flex-wrap items-center gap-2 bg-surface py-1.5 pl-2">
+              <label className="mr-auto flex cursor-pointer items-center gap-3 text-[15px] font-medium">
+                <input type="checkbox" className="check" checked={allChecked} onChange={() => setSelected(allChecked ? new Set() : new Set(shown.map((friend) => friend.id)))} />
+                {checked.length > 0 ? <strong className="text-accent">{checked.length}명 고름</strong> : `${shown.length}명 모두 고르기`}
+              </label>
+              {checked.length > 0 && (
+                <>
+                  {others.length > 0 && (
+                    <button type="button" className="btn" disabled={pending} onClick={() => setPlacing({ ids: checked.map((friend) => friend.id), who: `${checked.length}명` })}>
+                      {group ? "다른 그룹으로" : "그룹에 넣기"}
+                    </button>
+                  )}
+                  {group && (
+                    <button type="button" className="btn" disabled={pending} onClick={() => run(() => removeFromGroup(group.id, checked.map((friend) => friend.id)), () => setSelected(new Set()))}>
+                      그룹에서 빼기
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-primary" disabled={pending} onClick={() => write(checked)}>
+                    {checked.length}명에게 카톡 쓰기
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          <ul className="mt-1">
+            {shown.slice(0, visible).map((friend) => {
+              const elsewhere = friend.groupIds.filter((id) => id !== group?.id);
+              return (
+                <li key={friend.id} className={`flex items-start gap-3 rounded-2xl px-2 py-2.5 ${selected.has(friend.id) ? "bg-accent-soft" : "hover:bg-fill"}`}>
+                  <input type="checkbox" className="check mt-0.5" aria-label={`${friend.name} 고르기`} checked={selected.has(friend.id)} onChange={() => toggle(friend.id)} />
+                  <div className="min-w-0 flex-1">
+                    <p className="flex flex-wrap items-center gap-1.5">
+                      <button type="button" className="text-left text-base font-bold" onClick={() => toggle(friend.id)}>
+                        {friend.name}
+                      </button>
+                      {students.has(friend.name) && <span className="tag bg-ok-soft text-ok">SD 학생</span>}
+                      {friend.duplicateCount > 1 && <span className="tag bg-warn-soft text-warn">같은 이름 {friend.duplicateCount}명</span>}
+                      {elsewhere.map((id) => (
+                        <span key={id} className="tag bg-fill-strong text-body">
+                          {groupNames.get(id)}
+                        </span>
+                      ))}
+                    </p>
+                    {memo?.id === friend.id ? (
+                      <input
+                        className="input mt-1.5 border-border bg-surface py-1.5"
+                        aria-label={`${friend.name} 메모`}
+                        placeholder="예: 사회복지사 문의, 1월에 다시 연락"
+                        autoFocus
+                        maxLength={200}
+                        value={memo.text}
+                        onChange={(event) => setMemo({ id: friend.id, text: event.target.value })}
+                        onBlur={saveMemo}
+                        onKeyDown={(event) => {
+                          if (event.nativeEvent.isComposing) return; // Enter that only ends a Korean letter
+                          if (event.key === "Enter") saveMemo();
+                          if (event.key === "Escape") setMemo(null);
+                        }}
+                      />
+                    ) : (
+                      <button type="button" className={`mt-0.5 block text-left text-sm break-words underline-offset-2 hover:underline ${friend.memo ? "text-body" : "text-muted"}`} onClick={() => setMemo({ id: friend.id, text: friend.memo })}>
+                        {friend.memo || "메모 쓰기"}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <span className="text-xs text-muted">{agoText(lastSent[friend.name], today)}</span>
+                    {others.length > 0 && (
+                      <button type="button" className="text-sm font-medium text-accent underline-offset-2 hover:underline" disabled={pending} onClick={() => setPlacing({ ids: [friend.id], who: `${friend.name}님` })}>
+                        {group ? "옮기기" : "그룹에 넣기"}
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          {shown.length > visible && (
+            <button type="button" className="btn mt-3 w-full" onClick={() => setVisible((count) => count + PAGE_SIZE)}>
+              {shown.length - visible}명 더 보기
+            </button>
+          )}
+          {shown.length === 0 && (
+            <div className="py-14 text-center text-[15px] text-muted">
+              {friends.length === 0 ? (
+                <>
+                  <p>아직 카톡 친구가 없어요.</p>
+                  <Link href="/friends/import" className="btn btn-kakao mt-3">
+                    카카오톡에서 불러오기
+                  </Link>
+                </>
+              ) : query.trim() ? (
+                "찾는 사람이 없어요."
+              ) : group ? (
+                "아직 아무도 없어요. 위의 ‘사람 넣기’를 눌러 주세요."
+              ) : (
+                "모두 그룹에 들어 있어요."
+              )}
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

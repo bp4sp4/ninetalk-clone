@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 
 const LINKS = [
   { href: "/students", label: "학생 카톡", icon: "M4 5h16v11H9l-5 4z" },
+  { href: "/groups", label: "가망·그룹", icon: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M2.5 20c0-3.5 3-5 6.5-5s6.5 1.5 6.5 5M16 4.5a3.5 3.5 0 0 1 0 6.5M18.5 15.5c2 .7 3 2.2 3 4.5" },
   { href: "/auto", label: "자동발송", icon: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18" },
   { href: "/jobs", label: "발송 내역", icon: "M5 4h14v16H5zM9 9h6M9 13h6" },
   { href: "/friends", label: "카톡 친구", icon: "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21c0-4 3.6-6 8-6s8 2 8 6" },
