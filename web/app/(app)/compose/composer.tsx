@@ -9,6 +9,7 @@ import { createSendJob } from "@/lib/actions";
 import { MAX_ATTACHMENTS, MAX_TOTAL_BYTES, attachmentProblem, formatBytes, isImageType } from "@/lib/attachments";
 import type { Friend, Group, SenderType } from "@/lib/data";
 import { NAME_TOKEN, renderMessage } from "@/lib/message";
+import { usePick } from "@/lib/pick";
 import {
   CUSTOM_LIMITS,
   SPEED_PRESETS,
@@ -38,9 +39,14 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
   const { pending, notice, setNotice, run } = useAction();
   const router = useRouter();
 
-  const [groupIds, setGroupIds] = useState<Set<number>>(() => new Set(groups.filter((group) => group.isDefault).map((group) => group.id)));
+  const [groupIds, setGroupIds] = useState<Set<number>>(new Set());
   const [extraIds, setExtraIds] = useState<Set<number>>(new Set());
   const [friendQuery, setFriendQuery] = useState("");
+  // Sent here from 가망·그룹 with these people: they are the receivers, nobody ticked here before.
+  usePick((pick) => {
+    setGroupIds(new Set(pick.groupId === null ? [] : [pick.groupId]));
+    setExtraIds(new Set(pick.groupId === null ? pick.friends.map((friend) => friend.id) : []));
+  });
 
   const [tab, setTab] = useState<SenderType>("Honorific");
   const [honorific, setHonorific] = useState("");
@@ -157,16 +163,15 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
       () => createSendJob(form),
       (result) => {
         // Straight on to the jobs page, which asks to confirm and hands the request to the PC program.
-        if (result.id) {
-          router.push(`/jobs?send=${result.id}`);
-          return;
-        }
-        setSubmitted(true);
+        // This page stays alive in the background: left as it was, the same people could be messaged again by mistake.
         setHonorific("");
         setTalkdown("");
         attachments.forEach(revoke);
         setAttachments([]);
+        setGroupIds(new Set());
         setExtraIds(new Set());
+        if (result.id) router.push(`/jobs?send=${result.id}`);
+        else setSubmitted(true);
       },
     );
   };

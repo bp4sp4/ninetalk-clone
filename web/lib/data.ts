@@ -2,6 +2,7 @@ import { IMAGE_TYPES } from "./attachments";
 import "server-only";
 import { db } from "./db";
 import { requireUser } from "./auth";
+import { MAYBE_SENT } from "./daemon";
 
 export type SenderType = "Honorific" | "TalkDown";
 
@@ -17,7 +18,6 @@ export type Friend = {
 export type Group = {
   id: number;
   name: string;
-  isDefault: boolean;
   memberCount: number;
 };
 
@@ -68,20 +68,36 @@ export async function getFriends(): Promise<Friend[]> {
   }));
 }
 
+/** The day (YYYY-MM-DD) of the last message made here for somebody; unsure: it failed in a way that may still have reached them. */
+export type LastSent = { day: string; unsure: boolean };
+
+/** By KakaoTalk name. */
+export async function getLastSent(): Promise<Record<string, LastSent>> {
+  const user = await requireUser();
+  const maybe = [...MAYBE_SENT];
+  const rows = db
+    .prepare(
+      // With one max(), SQLite takes the other columns from the row that has it.
+      `SELECT r.name, r.status, date(max(j.created_at), 'localtime') AS day FROM send_job_recipients r JOIN send_jobs j ON j.id = r.job_id
+       WHERE j.user_id = ? AND (r.status = 'sent' OR (r.status = 'failed' AND r.error IN (${maybe.map(() => "?").join(",")}))) GROUP BY r.name`,
+    )
+    .all(user.id, ...maybe) as { name: string; status: string; day: string }[];
+  return Object.fromEntries(rows.map(({ name, status, day }) => [name, { day, unsure: status === "failed" }]));
+}
+
 export async function getGroups(): Promise<Group[]> {
   const user = await requireUser();
   const rows = db
     .prepare(
-      `SELECT g.id, g.name, g.is_default,
+      `SELECT g.id, g.name,
               (SELECT count(*) FROM group_members gm WHERE gm.group_id = g.id) AS member_count
        FROM groups g WHERE g.user_id = ? ORDER BY g.sort_order, g.id`,
     )
-    .all(user.id) as { id: number; name: string; is_default: number; member_count: number }[];
+    .all(user.id) as { id: number; name: string; member_count: number }[];
 
   return rows.map((row) => ({
     id: row.id,
     name: row.name,
-    isDefault: row.is_default === 1,
     memberCount: row.member_count,
   }));
 }
