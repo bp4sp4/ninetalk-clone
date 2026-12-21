@@ -66,7 +66,9 @@ CREATE TABLE IF NOT EXISTS send_job_recipients (
   sender_type TEXT NOT NULL,
   text        TEXT NOT NULL,
   status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')),
-  error       TEXT
+  error       TEXT,
+  by_name     INTEGER NOT NULL DEFAULT 0,
+  student_id  INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS send_job_files (
@@ -91,7 +93,7 @@ CREATE TABLE IF NOT EXISTS sd_snapshot (
   body       TEXT NOT NULL
 );
 
--- Which KakaoTalk friend a student is. Only rows here can be sent to.
+-- Which KakaoTalk friend a student is. Automatic notices go only to rows here.
 CREATE TABLE IF NOT EXISTS student_links (
   student_id INTEGER PRIMARY KEY,
   kakao_name TEXT NOT NULL UNIQUE,
@@ -156,7 +158,7 @@ CREATE TABLE IF NOT EXISTS saved_texts (
 );
 `;
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 7;
 
 const globalForDb = globalThis as unknown as { ninetalkDb?: DatabaseSync; ninetalkSchema?: number };
 
@@ -165,6 +167,12 @@ function migrate(conn: DatabaseSync) {
   const columns = conn.prepare("PRAGMA table_info(send_job_recipients)").all() as { name: string }[];
   if (!columns.some((column) => column.name === "error")) {
     conn.exec("ALTER TABLE send_job_recipients ADD COLUMN error TEXT");
+  }
+  if (!columns.some((column) => column.name === "by_name")) {
+    conn.exec("ALTER TABLE send_job_recipients ADD COLUMN by_name INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!columns.some((column) => column.name === "student_id")) {
+    conn.exec("ALTER TABLE send_job_recipients ADD COLUMN student_id INTEGER");
   }
   // Send speed as interval + KakaoTalk restart cycle (lib/send-speed.ts). Old jobs keep NULL here.
   const jobColumns = conn.prepare("PRAGMA table_info(send_jobs)").all() as { name: string }[];

@@ -156,7 +156,7 @@ async function start(run: Run, rule: Rule, people: ReturnType<typeof audienceOf>
       honorific: rule.text,
       speed: SPEED_PRESETS.slow,
       imageFirst: rule.imageFirst,
-      recipients: people.map((person) => ({ name: person.kakaoName, text: person.text })),
+      recipients: people.map((person) => ({ name: person.kakaoName, text: person.text, studentId: person.studentId })),
     });
     db.prepare("UPDATE auto_runs SET job_id = ?, people = ? WHERE id = ?").run(id, people.length, run.id);
     const mark = db.prepare("INSERT INTO auto_sends (notice_key, student_id, job_id, recipient_id) VALUES (?, ?, ?, ?)");

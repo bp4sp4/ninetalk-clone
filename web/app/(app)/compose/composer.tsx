@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
 import { createSendJob } from "@/lib/actions";
-import { MAX_ATTACHMENTS, MAX_TOTAL_BYTES, attachmentProblem, formatBytes, isImageType } from "@/lib/attachments";
+import { attachmentProblem, attachmentsProblem, formatBytes, isImageType } from "@/lib/attachments";
 import type { Friend, Group, SenderType } from "@/lib/data";
 import { NAME_TOKEN, renderMessage } from "@/lib/message";
 import { callName } from "@/lib/payers";
@@ -115,26 +115,15 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
     if (!list) return;
     const incoming = [...list];
     const problems = incoming.map(attachmentProblem);
-    let total = attachments.reduce((sum, attachment) => sum + attachment.file.size, 0);
-    const accepted: File[] = [];
-    let overTotal = false;
-    incoming.forEach((file, index) => {
-      if (problems[index] || attachments.length + accepted.length >= MAX_ATTACHMENTS) return;
-      if (total + file.size > MAX_TOTAL_BYTES) {
-        overTotal = true;
-        return;
-      }
-      total += file.size;
-      accepted.push(file);
-    });
+    const accepted = incoming.filter((_, index) => !problems[index]);
+    const tooMuch = attachmentsProblem([...attachments.map((attachment) => attachment.file), ...accepted]);
+    if (tooMuch) return setNotice({ tone: "error", text: tooMuch });
     setAttachments([
       ...attachments,
       ...accepted.map((file) => ({ file, url: isImageType(file.type) ? URL.createObjectURL(file) : null })),
     ]);
     const firstProblem = problems.find(Boolean);
     if (firstProblem) setNotice({ tone: "error", text: firstProblem });
-    else if (overTotal) setNotice({ tone: "error", text: "첨부한 사진·파일은 합쳐서 25MB까지입니다." });
-    else if (accepted.length < incoming.length) setNotice({ tone: "error", text: `사진·파일은 ${MAX_ATTACHMENTS}개까지 첨부할 수 있습니다.` });
   };
 
   const toggleSet = (setter: typeof setGroupIds, id: number) =>
@@ -344,21 +333,19 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
                   </button>
                 </div>
               ))}
-              {attachments.length < MAX_ATTACHMENTS && (
-                <label className="flex h-24 w-24 cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted hover:bg-fill">
-                  <span className="text-xl">＋</span>
-                  {attachments.length}/{MAX_ATTACHMENTS}
-                  <input
-                    type="file"
-                    multiple
-                    className="sr-only"
-                    onChange={(event) => {
-                      addFiles(event.target.files);
-                      event.target.value = "";
-                    }}
-                  />
-                </label>
-              )}
+              <label className="flex h-24 w-24 cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted hover:bg-fill">
+                <span className="text-xl">＋</span>
+                {attachments.length > 0 ? "더 붙이기" : "붙이기"}
+                <input
+                  type="file"
+                  multiple
+                  className="sr-only"
+                  onChange={(event) => {
+                    addFiles(event.target.files);
+                    event.target.value = "";
+                  }}
+                />
+              </label>
             </div>
             {attachments.length > 0 && (
               <label className="mt-3 flex items-center gap-2 text-sm">
@@ -367,7 +354,7 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
               </label>
             )}
             <p className="mt-3 text-xs text-muted">
-              사진(PNG·JPG·GIF·WebP)은 5MB, 파일(PDF·한글·엑셀·zip 등)은 20MB까지, 합쳐서 25MB·{MAX_ATTACHMENTS}개까지. 실행 파일은 보낼 수 없습니다.
+              사진(PNG·JPG·GIF·WebP)은 한 장에 10MB, 파일(PDF·한글·엑셀·zip 등)은 하나에 50MB까지, 개수 제한 없이 합쳐서 100MB까지. 실행 파일은 보낼 수 없습니다.
               {hasDocuments && " 파일 발송은 Windows PC 프로그램만 됩니다(맥은 준비 중)."}
             </p>
           </section>

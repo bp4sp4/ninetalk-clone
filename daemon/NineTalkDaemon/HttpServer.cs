@@ -12,7 +12,7 @@ namespace NineTalkDaemon;
 sealed class HttpServer : IDisposable
 {
     public const int Port = 47301;
-    public const string Version = "0.1.18";
+    public const string Version = "0.1.19";
 
     static readonly JsonSerializerOptions Json = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -85,12 +85,13 @@ sealed class HttpServer : IDisposable
                 case ("GET", "/status"):
                     if (sender.IsRunning)
                     {
-                        await Send(res, origin, 200, new { status = "SendMessage", version = Version, images = true, files = true, current_sent_order = sender.Processed, last_error = (string?)null });
+                        await Send(res, origin, 200, new { status = "SendMessage", version = Version, images = true, files = true, multi = true, current_sent_order = sender.Processed, last_error = (string?)null });
                         break;
                     }
                     var (status, count, checking, error, account) = sync.Status();
                     // images / files: this PC program can send images and other files (POST /send "images", "files").
-                    await Send(res, origin, 200, new { status, version = Version, images = true, files = true, kakao_account = account, current_sync_cnt = count, current_check_cnt = checking, last_error = error });
+                    // multi: several texts ("texts"), any number of attachments, and "by_name".
+                    await Send(res, origin, 200, new { status, version = Version, images = true, files = true, multi = true, kakao_account = account, current_sync_cnt = count, current_check_cnt = checking, last_error = error });
                     break;
 
                 case ("POST", "/send"):
@@ -218,24 +219,27 @@ sealed class HttpServer : IDisposable
             await Send(res, origin, 400, new { ok = false, error = fileError });
             return;
         }
-        if (images.Count + files.Count > MaxAttachments)
+        if (recipients.Any(r => r.Texts is { Count: > MaxTexts }))
         {
-            await Send(res, origin, 400, new { ok = false, error = $"at most {MaxAttachments} attachments" });
+            await Send(res, origin, 400, new { ok = false, error = "too many texts" });
             return;
         }
-        if (images.Count + files.Count == 0 && recipients.Any(r => string.IsNullOrWhiteSpace(r.Text)))
+        if (images.Count + files.Count == 0 && recipients.Any(r => TextsOf(r).Count == 0))
         {
             await Send(res, origin, 400, new { ok = false, error = "text or images required" });
             return;
         }
-        var refused = sender.TryStart(body.JobId, recipients.Select(r => new SendService.Recipient(r.Id, r.Name!.Trim(), r.Text)).ToList(),
+        var refused = sender.TryStart(body.JobId, recipients.Select(r => new SendService.Recipient(r.Id, r.Name!.Trim(), TextsOf(r), r.ByName)).ToList(),
             SendService.Settings.From(body.IntervalMs, body.SpeedRate, body.SplitSendCount, body.SendMode),
             attachments: new SendService.Attachments(images, files, body.ImageFirst));
         if (refused is null) await Send(res, origin, 202, new { ok = true });
         else await Send(res, origin, 409, new { ok = false, status = refused });
     }
 
-    const int MaxImages = 5, MaxImageBytes = 10 * 1024 * 1024, MaxAttachments = 5, MaxFileBytes = 20 * 1024 * 1024;
+    /// <summary>"texts" (one message each), or the one "text" of an older dashboard. Empty ones are left out.</summary>
+    static List<string> TextsOf(SendRecipient r) => (r.Texts ?? new List<string?> { r.Text }).Where(text => !string.IsNullOrWhiteSpace(text)).Select(text => text!).ToList();
+
+    const int MaxTexts = 20, MaxImageBytes = 10 * 1024 * 1024, MaxFileBytes = 50 * 1024 * 1024;
     /// <summary>Programs and scripts are never sent (the dashboard refuses them too).</summary>
     static readonly HashSet<string> BlockedExtensions = new(StringComparer.OrdinalIgnoreCase)
         { ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".dll", ".lnk", ".app", ".pkg", ".dmg", ".sh" };
@@ -248,7 +252,6 @@ sealed class HttpServer : IDisposable
     {
         var list = new List<SendService.SendFile>();
         if (files is not { Count: > 0 }) return (list, null);
-        if (files.Count > MaxAttachments) return (list, $"at most {MaxAttachments} attachments");
         foreach (var file in files)
         {
             var name = Path.GetFileName((file.Name ?? "").Replace('/', '\\'));
@@ -276,7 +279,6 @@ sealed class HttpServer : IDisposable
     {
         var list = new List<byte[]>();
         if (images is not { Count: > 0 }) return (list, null);
-        if (images.Count > MaxImages) return (list, $"at most {MaxImages} images");
         foreach (var image in images)
         {
             if (!ImageMimes.Contains(image.Mime ?? "")) return (list, "unsupported image type");
@@ -290,7 +292,7 @@ sealed class HttpServer : IDisposable
         return (list, null);
     }
 
-    sealed record SendRecipient(long Id, string? Name, string? Text);
+    sealed record SendRecipient(long Id, string? Name, string? Text, List<string?>? Texts, bool ByName);
     sealed record SendImage(string? Name, string? Mime, string? DataBase64);
     sealed record SendRequest(
         long JobId, List<SendRecipient>? Recipients, List<SendImage>? Images, List<SendImage>? Files, bool ImageFirst,

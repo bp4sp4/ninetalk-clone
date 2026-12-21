@@ -6,7 +6,8 @@ import { requireUser } from "./auth";
 import { db, transaction } from "./db";
 import { AUTO_TITLE, certainlyNot } from "./daemon";
 import { addJobFiles, closeLostJob, copyStoredFiles, filesOf, insertJob, keepLastResults, loadSendPayload, saveSendResults, storeFiles, type SendPayload, type StoredFile } from "./jobs";
-import { NAME_TOKEN, renderMessage } from "./message";
+import { MESSAGE_BREAK, messagesProblem, NAME_TOKEN, renderMessage, splitMessages } from "./message";
+import { doubtsNow } from "./students";
 import { SPEED_PRESETS, customSettingError, isSpeedPreset, type SendMode, type SpeedSetting } from "./send-speed";
 import { getJobs, type JobSummary, type SenderType } from "./data";
 import { callName } from "./payers";
@@ -229,9 +230,12 @@ export async function removeFromGroup(groupId: number, friendIds: number[]): Pro
 export async function saveText(label: string, text: string): Promise<ActionResult> {
   const user = await requireUser();
   const name = String(label).trim();
-  const body = String(text).trim();
+  // May be several messages: they are kept as one text (lib/message.ts).
+  const messages = splitMessages(String(text));
+  const body = messages.join(MESSAGE_BREAK);
   if (!name || name.length > 20) return { ok: false, error: "문구 이름은 1~20자로 적어 주세요." };
-  if (!body || body.length > 3000) return { ok: false, error: "저장할 문구를 1~3000자로 적어 주세요." };
+  const problem = messages.length === 0 ? "저장할 문구를 적어 주세요." : messagesProblem(messages);
+  if (problem) return { ok: false, error: problem };
   const { n } = db.prepare("SELECT count(*) AS n FROM saved_texts WHERE user_id = ? AND label != ?").get(user.id, name) as { n: number };
   if (n >= 50) return { ok: false, error: "문구는 50개까지 저장할 수 있습니다. 안 쓰는 문구를 지워 주세요." };
   db.prepare("INSERT INTO saved_texts (user_id, label, text) VALUES (?, ?, ?) ON CONFLICT (user_id, label) DO UPDATE SET text = excluded.text").run(user.id, name, body);
@@ -266,7 +270,11 @@ export type SentTo = {
   /** The name at that time; the text may hold it. */
   nameThen: string;
   friendId: number | null;
+  studentId: number | null;
+  /** One message or several (lib/message.ts). */
   text: string;
+  /** Looked up in KakaoTalk by the student's name, and still without a KakaoTalk name. */
+  byName: boolean;
   status: "pending" | "sent" | "failed";
   error: string | null;
   /** The same message went out to them in another request, or may have. */
@@ -282,13 +290,13 @@ export async function getJobPeople(jobId: number): Promise<SentTo[]> {
 function peopleOf(userId: number, jobId: number): SentTo[] {
   const rows = db
     .prepare(
-      `SELECT r.id, coalesce(f.name, r.name) AS name, r.name AS nameThen,
-              coalesce(f.id, (SELECT min(x.id) FROM friends x WHERE x.user_id = j.user_id AND x.name = r.name)) AS friendId,
-              r.text, r.status, r.error
-       FROM send_job_recipients r JOIN send_jobs j ON j.id = r.job_id LEFT JOIN friends f ON f.id = r.friend_id
+      `SELECT r.id, coalesce(l.kakao_name, f.name, r.name) AS name, r.name AS nameThen,
+              coalesce(f.id, (SELECT min(x.id) FROM friends x WHERE x.user_id = j.user_id AND x.name = coalesce(l.kakao_name, r.name))) AS friendId, r.student_id AS studentId,
+              r.text, r.status, r.error, (r.by_name AND l.kakao_name IS NULL) AS byName
+       FROM send_job_recipients r JOIN send_jobs j ON j.id = r.job_id LEFT JOIN friends f ON f.id = r.friend_id LEFT JOIN student_links l ON l.student_id = r.student_id
        WHERE r.job_id = ? AND j.user_id = ? ORDER BY r.id`,
     )
-    .all(jobId, userId) as Omit<SentTo, "again">[];
+    .all(jobId, userId) as (Omit<SentTo, "again" | "byName"> & { byName: number })[];
   // Any other request, not only later ones: one made before this one may have been sent after it. Much older ones are
   // a text that is sent again every term, say.
   const elsewhere = sameAs(
@@ -298,8 +306,8 @@ function peopleOf(userId: number, jobId: number): SentTo[] {
     (row) => !certainlyNot(row),
   );
   const files = filesKey(jobId);
-  return rows.map(({ id, name, nameThen, friendId, text, status, error }) => ({
-    id, name, nameThen, friendId, text, status, error,
+  return rows.map(({ id, name, nameThen, friendId, studentId, text, status, error, byName }) => ({
+    id, name, nameThen, friendId, studentId, text, status, error, byName: byName === 1,
     again: elsewhere.has(messageKey(name, text, files)) || elsewhere.has(messageKey(nameThen, text, files)),
   }));
 }
@@ -330,12 +338,18 @@ export async function resendJob(jobId: number, who: "all" | "missed"): Promise<A
   const people = peopleOf(user.id, jobId).filter((person) => who === "all" || (certainlyNot(person) && !person.again));
   const recipients = people.filter((person, index) => people.findIndex((other) => other.name === person.name) === index);
   if (recipients.length === 0) return { ok: false, error: "다시 보낼 사람이 없습니다." };
-  const renamed = recipients.filter((person) => person.name !== person.nameThen && person.text.includes(callName(person.nameThen)) && callName(person.nameThen) !== callName(person.name));
+  const doubt = doubtsNow(user.id);
+  for (const person of recipients) {
+    const why = person.byName ? doubt({ id: person.studentId ?? 0, name: person.name }) : null;
+    if (why) return { ok: false, error: `${person.name}님: ${why}` };
+  }
+  // A student's text says the student's own name, whatever the friend is called.
+  const renamed = recipients.filter((person) => person.studentId === null && person.name !== person.nameThen && person.text.includes(callName(person.nameThen)) && callName(person.nameThen) !== callName(person.name));
   if (renamed.length > 0) return { ok: false, error: `그사이 이름을 고친 사람이 ${renamed.length}명 있어(${renamed[0].name}) 문구에 옛 이름이 남습니다. ‘다른 문구로’ 보내 주세요.` };
   // Pressed twice, or an earlier one was made and not sent yet: the same text would go out twice.
   const queued = sameAs(user.id, "j.status IN ('queued', 'sending') AND r.status = 'pending'", []);
   const sentFiles = filesKey(jobId);
-  const waiting = recipients.filter((person) => queued.has(messageKey(person.name, person.text, sentFiles))).length;
+  const waiting = recipients.filter((person) => queued.has(messageKey(person.name, person.text, sentFiles)) || queued.has(messageKey(person.nameThen, person.text, sentFiles))).length;
   if (waiting > 0) return { ok: false, error: `${waiting}명은 같은 카톡이 이미 대기 중입니다. 대기 중인 발송을 먼저 보내거나 취소해 주세요.` };
 
   let files: StoredFile[];
@@ -353,7 +367,7 @@ export async function resendJob(jobId: number, who: "all" | "missed"): Promise<A
       talkdown: job.talkdown_text,
       speed: { intervalMs: job.interval_ms ?? normal.intervalMs, splitCount: job.split_send_count ?? normal.splitCount, mode: job.send_mode ?? normal.mode },
       imageFirst: job.image_first === 1,
-      recipients: recipients.map(({ name, text, friendId }) => ({ name, text, friendId: friendId ?? undefined })),
+      recipients: recipients.map(({ name, text, friendId, studentId, byName }) => ({ name, text, friendId: friendId ?? undefined, studentId: studentId ?? undefined, byName })),
     });
     addJobFiles(created.id, files);
     const day = (db.prepare("SELECT strftime('%m/%d', ?, 'localtime') AS day").get(job.created_at) as { day: string }).day;
@@ -366,16 +380,16 @@ export async function resendJob(jobId: number, who: "all" | "missed"): Promise<A
 
 export type Sent = { id: number; at: string; text: string; status: "pending" | "sent" | "failed"; error: string | null; files: number };
 
-/** What was sent to one KakaoTalk friend, newest first. */
-export async function historyOf(name: string): Promise<Sent[]> {
+/** What was sent to one KakaoTalk friend, or to a student under any name, newest first. */
+export async function historyOf(name: string, studentId = 0): Promise<Sent[]> {
   const user = await requireUser();
   const rows = db
     .prepare(
       `SELECT r.id, j.created_at AS at, r.text, r.status, r.error, (SELECT count(*) FROM send_job_files f WHERE f.job_id = j.id) AS files
        FROM send_job_recipients r JOIN send_jobs j ON j.id = r.job_id
-       WHERE j.user_id = ? AND r.name = ? AND NOT (r.status = 'pending' AND j.status IN ('canceled', 'done')) ORDER BY r.id DESC LIMIT 30`,
+       WHERE j.user_id = ? AND (r.name = ? OR r.student_id = ?) AND NOT (r.status = 'pending' AND j.status IN ('canceled', 'done')) ORDER BY r.id DESC LIMIT 30`,
     )
-    .all(user.id, String(name)) as Sent[];
+    .all(user.id, String(name), Number(studentId) || 0) as Sent[];
   return rows.map(({ id, at, text, status, error, files }) => ({ id, at, text, status, error, files }));
 }
 
@@ -463,7 +477,7 @@ export async function getSendPayload(jobId: number): Promise<{ ok: true; payload
   const user = await requireUser();
   if (!(await keepLastResults(user.id))) return { ok: false, error: "PC 프로그램이 응답하지 않습니다. 잠시 뒤 다시 눌러 주세요." };
   const loaded = await loadSendPayload(user.id, jobId);
-  if (loaded.ok) refresh();
+  refresh(); // also when nothing is left: people may have been closed just now
   return loaded;
 }
 

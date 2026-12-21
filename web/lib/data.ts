@@ -1,8 +1,9 @@
-import { IMAGE_TYPES } from "./attachments";
 import "server-only";
+import { IMAGE_TYPES, OLD_MAX_ATTACHMENTS } from "./attachments";
 import { db } from "./db";
 import { requireUser } from "./auth";
 import { MAYBE_SENT } from "./daemon";
+import { MESSAGE_BREAK } from "./message";
 
 export type SenderType = "Honorific" | "TalkDown";
 
@@ -33,6 +34,8 @@ export type JobSummary = {
   fileCount: number;
   /** Attachments that are not photos (sent as KakaoTalk files). */
   documentCount: number;
+  /** Only PC programs with "multi" in /status can send it: several messages, more files than before, or somebody by the student's name. */
+  multi: boolean;
   createdAt: string;
   failures: { name: string; error: string | null }[];
 };
@@ -122,13 +125,14 @@ export async function getJobs(query = "", limit = 50): Promise<JobSummary[]> {
               (SELECT count(*) FROM send_job_recipients r WHERE r.job_id = j.id AND r.status = 'failed') AS failed,
               (SELECT count(*) FROM send_job_files f WHERE f.job_id = j.id) AS file_count,
               (SELECT count(*) FROM send_job_files f WHERE f.job_id = j.id
-                 AND f.mime NOT IN (${[...IMAGE_TYPES].map((type) => `'${type}'`).join(", ")})) AS document_count
+                 AND f.mime NOT IN (${[...IMAGE_TYPES].map((type) => `'${type}'`).join(", ")})) AS document_count,
+              EXISTS (SELECT 1 FROM send_job_recipients r WHERE r.job_id = j.id AND (r.by_name = 1 OR instr(r.text, ?) > 0)) AS multi
        FROM send_jobs j
        WHERE j.user_id = ? AND (? = '' OR j.memo LIKE ? ESCAPE '\\'
          OR EXISTS (SELECT 1 FROM send_job_recipients r WHERE r.job_id = j.id AND (r.name LIKE ? ESCAPE '\\' OR r.text LIKE ? ESCAPE '\\')))
        ORDER BY j.id DESC LIMIT ?`,
     )
-    .all(user.id, query, like, like, like, limit) as {
+    .all(MESSAGE_BREAK, user.id, query, like, like, like, limit) as {
     id: number;
     title: string;
     memo: string;
@@ -139,6 +143,7 @@ export async function getJobs(query = "", limit = 50): Promise<JobSummary[]> {
     failed: number;
     file_count: number;
     document_count: number;
+    multi: number;
   }[];
 
   const failuresOf = db.prepare(
@@ -155,6 +160,7 @@ export async function getJobs(query = "", limit = 50): Promise<JobSummary[]> {
     failed: row.failed,
     fileCount: row.file_count,
     documentCount: row.document_count,
+    multi: row.multi === 1 || row.file_count > OLD_MAX_ATTACHMENTS,
     createdAt: row.created_at,
     // node:sqlite rows have a null prototype, which React will not pass to a Client Component.
     failures:

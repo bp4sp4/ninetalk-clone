@@ -6,14 +6,14 @@ import type { ActionResult } from "./actions";
 import { db, transaction } from "./db";
 import { addJobFiles, filesOf, insertJob, storeFiles } from "./jobs";
 import { forgetEmptyRuns, getSender } from "./auto/store";
-import { blankLeft, CARE_END, CARE_START, isActive, mayStillGet, TOKENS } from "./auto/rules";
+import { CARE_END, CARE_START, isActive, mayStillGet } from "./auto/rules";
 import { localDate } from "./auto/schedule";
+import { MAX_MESSAGE, MESSAGE_BREAK, messagesProblem, splitMessages } from "./message";
+import { isCalled } from "./payers";
 import { SPEED_PRESETS } from "./send-speed";
 import { fetchDraft, OfficeError, WISHES, type Wish } from "./office";
-import { currentSnapshot, refreshSnapshot, studentLinks } from "./students";
+import { currentSnapshot, doubtsNow, refreshSnapshot, studentLinks } from "./students";
 import { isReason, personalPart, type Reason } from "./today";
-
-const MAX_TEXT = 3000;
 
 export async function reloadStudents(): Promise<ActionResult> {
   await requireUser();
@@ -96,7 +96,7 @@ export async function draftText(reason: Reason, wish: Wish, current: string): Pr
     const { phone } = getSender("");
     text = (phone ? current.replaceAll(phone, "{담당자번호}") : current).trim();
     if (!text) return { ok: false, error: "고칠 문구가 없습니다. 문구를 먼저 적어 주세요." };
-    if (text.length > MAX_TEXT) return { ok: false, error: `문구가 ${MAX_TEXT}자를 넘습니다.` };
+    if (text.length > MAX_MESSAGE) return { ok: false, error: `문구가 ${MAX_MESSAGE}자를 넘습니다.` };
     // The AI could drop the marks and keep what stands between them: then everybody would get it.
     if (text.includes(CARE_START) || text.includes(CARE_END)) return { ok: false, error: "올케어반만 받는 부분이 있는 문구는 AI로 고칠 수 없습니다. 직접 고쳐 주세요." };
     const names = [...(snapshot?.courses ?? []).flatMap((course) => [course.name, course.loginId]), ...studentLinks().values()];
@@ -111,7 +111,11 @@ export async function draftText(reason: Reason, wish: Wish, current: string): Pr
   }
 }
 
-/** A job with each person's own text, as shown and edited on the page. studentId below zero: a registered friend (its id) who is not a student. It is sent from 발송 내역 after a confirm. */
+/**
+ * A job with each person's own text (one message or several, lib/message.ts), as shown and edited on the page. What it
+ * says is up to the staff: they looked it over before. studentId below zero: a registered friend (its id) who is not a
+ * student. A student without a KakaoTalk name is looked up in KakaoTalk by the student's name.
+ */
 export async function createStudentJob(form: FormData): Promise<ActionResult> {
   const user = await requireUser();
   let people: { studentId: number; text: string }[];
@@ -126,30 +130,35 @@ export async function createStudentJob(form: FormData): Promise<ActionResult> {
   if (new Set(people.map((person) => person?.studentId)).size !== people.length) return { ok: false, error: "같은 사람이 두 번 들어 있습니다." };
 
   const links = studentLinks();
-  const recipients: { name: string; text: string; friendId?: number }[] = [];
+  const studentNames = new Map(currentSnapshot()?.courses.map((course) => [course.studentId, course.name]));
+  const recipients: { name: string; text: string; friendId?: number; studentId?: number; byName: boolean }[] = [];
+  const doubt = doubtsNow(user.id);
   for (const person of people) {
     const guest = Number.isInteger(person?.studentId) && person.studentId < 0;
     const name = guest
       ? (db.prepare("SELECT name FROM friends WHERE id = ? AND user_id = ?").get(-person.studentId, user.id) as { name: string } | undefined)?.name
-      : isStudent(person?.studentId) ? links.get(person.studentId) : undefined;
-    const text = typeof person?.text === "string" ? person.text.trim() : "";
-    if (!name) return { ok: false, error: guest ? "카톡 친구 목록이 바뀌었습니다. 새로고침한 뒤 다시 골라 주세요." : "카톡 이름이 연결되지 않은 학생이 있습니다." };
-    if (recipients.some((recipient) => recipient.name === name)) return { ok: false, error: `카톡 친구 ‘${name}’이(가) 두 번 들어 있습니다.` };
-    if (!text && files.length === 0) return { ok: false, error: `${name}님에게 보낼 문구가 비어 있습니다.` };
-    if (text.length > MAX_TEXT) return { ok: false, error: `${name}님 문구가 ${MAX_TEXT}자를 넘습니다.` };
-    const left = [...TOKENS, CARE_START, CARE_END].filter((token) => text.includes(token));
-    if (left.length > 0) return { ok: false, error: `${name}님 문구에 채워지지 않은 표시가 남아 있습니다: ${left.join(" ")}` };
-    const blank = blankLeft(text);
-    if (blank) return { ok: false, error: `${name}님 문구에 아직 채우지 않은 자리(${blank})가 있습니다.` };
-    recipients.push({ name, text, friendId: guest ? -person.studentId : undefined });
+      : (links.get(person?.studentId) ?? studentNames.get(person?.studentId)?.trim());
+    const messages = typeof person?.text === "string" ? splitMessages(person.text) : [];
+    if (!name) return { ok: false, error: guest ? "카톡 친구 목록이 바뀌었습니다. 새로고침한 뒤 다시 골라 주세요." : "학생 정보가 바뀌었습니다. 새로고침한 뒤 다시 골라 주세요." };
+    const byName = !guest && !links.has(person.studentId);
+    if (recipients.some((recipient) => recipient.name === name)) return { ok: false, error: `‘${name}’이(가) 두 번 들어 있습니다. 한 명을 빼거나 카톡 이름을 넣어 주세요.` };
+    // The one friend of that name may be somebody else.
+    const why = byName ? doubt({ id: person.studentId, name }) : null;
+    if (why) return { ok: false, error: `${name}님: ${why}` };
+    if (messages.length === 0 && files.length === 0) return { ok: false, error: `${name}님에게 보낼 문구가 비어 있습니다.` };
+    const tooLong = messagesProblem(messages);
+    if (tooLong) return { ok: false, error: `${name}님: ${tooLong}` };
+    recipients.push({ name, text: messages.join(MESSAGE_BREAK), friendId: guest ? -person.studentId : undefined, studentId: guest ? undefined : person.studentId, byName });
   }
+  const twice = recipients.find((one) => one.byName && recipients.some((other) => other !== one && isCalled(other.name, one.name)));
+  if (twice) return { ok: false, error: `${twice.name}님과 이름이 같은 사람이 또 들어 있어 같은 카톡방에 두 번 갈 수 있습니다. 한 명을 빼거나 카톡 이름을 넣어 주세요.` };
 
   // Files first: a job must never exist without the files it was made with.
   const stored = await storeFiles(`hand-${Date.now()}`, files);
   const jobId = transaction(() => {
     const { id } = insertJob({
       userId: user.id,
-      title: (recipients[0].text.split(/\r?\n/)[0].replaceAll(recipients[0].name, "○○") || "사진·파일 메시지").slice(0, 40),
+      title: (recipients[0].text.split(/[\r\n\u001e]/)[0].replaceAll(recipients[0].name, "○○").replaceAll(studentNames.get(recipients[0].studentId ?? 0)?.trim() || recipients[0].name, "○○") || "사진·파일 메시지").slice(0, 40),
       speed: SPEED_PRESETS.normal,
       imageFirst: form.get("imageFirst") === "on",
       recipients,

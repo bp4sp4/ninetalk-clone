@@ -3,7 +3,9 @@ namespace NineTalkDaemon;
 /// <summary>Runs one send job (POST /send) at a time and keeps the last job's results (GET /send/result).</summary>
 sealed class SendService
 {
-    public sealed record Recipient(long Id, string Name, string? Text);
+    /// <param name="Texts">Sent one after the other, each a message of its own; none: only the attachments go out.</param>
+    /// <param name="ByName">Name is the student's own, not a friend's name in KakaoTalk: the one friend called this gets it.</param>
+    public sealed record Recipient(long Id, string Name, IReadOnlyList<string> Texts, bool ByName = false);
     public sealed record Result(long Id, string Status, string? Error);
 
     /// <summary>A file attachment: the name the recipient sees, and its bytes.</summary>
@@ -211,16 +213,18 @@ sealed class SendService
                 var r = recipients[i];
                 string? error;
                 if (!(qt is null ? kakao.Ready : await qt.ReadyAsync())) error = "kakao_not_ready";
-                else if (string.IsNullOrWhiteSpace(r.Text) && attachments.Count == 0) error = "send_failed"; // nothing to send
+                else if (r.Texts.Count == 0 && attachments.Count == 0) error = "send_failed"; // nothing to send
                 // "김민수" and "김 민수" in one job: a chat's title is compared without spaces, so it could be either's.
                 else if (recipients.Any(other => other.Name != r.Name && KakaoNames.Same(other.Name, r.Name))) error = "duplicate_name";
+                // Somebody looked up by name must not be found as another one in the job.
+                else if (recipients.Where((_, at) => at != i).Any(other => r.ByName && KakaoNames.Called(other.Name, r.Name) || other.ByName && KakaoNames.Called(r.Name, other.Name))) error = "duplicate_name";
                 else
                 {
                     try
                     {
-                        error = qt is not null ? await qt.SendOneAsync(r.Name, string.IsNullOrWhiteSpace(r.Text) ? "" : r.Text, photoPaths,
+                        error = qt is not null ? await qt.SendOneAsync(r.Name, r.ByName, r.Texts, photoPaths,
                             filePaths, attachments.ImageFirst, dryRun)
-                            : await KakaoSender.SendOneAsync(kakao, r.Name, string.IsNullOrWhiteSpace(r.Text) ? "" : r.Text, attachments.Images,
+                            : await KakaoSender.SendOneAsync(kakao, r.Name, r.ByName, r.Texts, attachments.Images,
                             filePaths, attachments.ImageFirst, dryRun, job, CancellationToken.None);
                     }
                     catch (Exception ex) { Write($"  #{r.Id}: {ex.Message}"); error = "send_failed"; }

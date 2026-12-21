@@ -9,6 +9,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
 const license = require("./license");
+const update = require("./update");
 
 const HOST = "127.0.0.1";
 const PORT = 47300;
@@ -226,8 +227,8 @@ async function requestDaemonShutdown() {
   }
 }
 
-// Longest a PC program can need to finish its last recipient (5 files with slow uploads, then closing the chat:
-// the Mac program allows 2 min + 2 min a file, ../daemon-mac/server.mjs).
+// Longest waited for the PC program to finish its last recipient (5 files with slow uploads, then closing the chat).
+// With more files it can take longer; that recipient then ends as "보냈는지 확인 필요".
 const LAST_RECIPIENT_MS = 13 * 60 * 1000;
 
 // The PC program is started again when it ends on its own (a crash, 종료 in its tray menu): without it nothing can be
@@ -414,7 +415,7 @@ function createWindow() {
     autoHideMenuBar: true,
     // backgroundThrottling off: the 발송 내역 page must keep polling and recording results while the window
     // is covered by other apps (a send can run for a long time in the background).
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false, preload: path.join(__dirname, "update", "preload.js") },
   });
 
   // Only the dashboard runs inside the window; any other link opens in the user's browser.
@@ -601,13 +602,16 @@ function startLicenseChecks() {
   });
 }
 
-function quitAfterCheck() {
-  confirmQuitWhileSending().then((ok) => {
-    if (!ok) return;
-    allowQuit = true;
-    app.quit();
-  });
+/** Resolves to false when the user keeps sending instead, else the app is closing. */
+async function quitAfterCheck() {
+  if (!(await confirmQuitWhileSending())) return false;
+  allowQuit = true;
+  app.quit();
+  return true;
 }
+
+/** Starts a downloaded new version once everything else has stopped (./update). */
+let runInstaller = async () => {};
 
 /** Stops children in reverse start order (PC program first, so it can finish restoring KakaoTalk). */
 async function stopChildren() {
@@ -652,7 +656,7 @@ async function main() {
       quitAfterCheck();
       return;
     }
-    stopChildren().finally(() => {
+    stopChildren().then(() => runInstaller()).finally(() => {
       stopped = true;
       app.quit();
     });
@@ -667,6 +671,7 @@ async function main() {
   }
 
   license.init({ iconPath: path.join(__dirname, "icons", "icon.png"), log, logError });
+  runInstaller = update.init({ window: () => mainWindow, origin: APP_ORIGIN, closeApp: quitAfterCheck, log, logError });
   // While locking, the dashboard must not start a new send (the PC program would be stopped in the middle of it).
   // Both spellings of the PC program's address, in case the dashboard is built with 127.0.0.1.
   const sendUrls = ["http://localhost:47301/send*", "http://127.0.0.1:47301/send*"];

@@ -42,7 +42,7 @@ static class Program
 
         // --send-test <name> <text> [--image <file>]... [--file <file>]... [--image-first] [--send]: one recipient through the
         // same code as POST /send. Dry-run (puts the text in and clears it, opens the image window and cancels
-        // it) unless --send is given. Text "" sends only the images.
+        // it) unless --send is given. Text "" sends only the images; "\n\n" typed in the text starts another message.
         if (args.Length > 2 && args[0] == "--send-test")
         {
             var images = new List<byte[]>();
@@ -110,7 +110,7 @@ static class Program
         sender.Log += Print;
         try
         {
-            var results = sender.RunNowAsync(new() { new SendService.Recipient(1, name, text) }, dryRun, attachments).GetAwaiter().GetResult();
+            var results = sender.RunNowAsync(new() { new SendService.Recipient(1, name, string.IsNullOrWhiteSpace(text) ? Array.Empty<string>() : text.Split("\\n\\n")) }, dryRun, attachments).GetAwaiter().GetResult();
             foreach (var r in results)
                 Print("결과: " + (r.Error is not null ? $"failed {r.Error}" : dryRun ? "dry-run ok (보내지 않음)" : "sent"));
         }

@@ -4,9 +4,10 @@ import { dueToday, getRules, getSender } from "@/lib/auto/store";
 import { commonValues, RULE_INFO } from "@/lib/auto/rules";
 import { localDate, localMinute } from "@/lib/auto/schedule";
 import { getFriends, getGroups, getSavedTexts } from "@/lib/data";
-import { callName } from "@/lib/payers";
+import { callName, isCalled } from "@/lib/payers";
+import { requireUser } from "@/lib/auth";
 import { isActive, veteransOf, weekNotes } from "@/lib/auto/rules";
-import { allCareStudents, autoOffStudents, currentSnapshot, loadProblem, messagedToday, refreshSnapshot, snapshotProblem, studentLinks } from "@/lib/students";
+import { allCareStudents, autoOffStudents, currentSnapshot, doubtsNow, loadProblem, messagedToday, refreshSnapshot, snapshotProblem, studentLinks } from "@/lib/students";
 import { groupsOn } from "@/lib/today";
 import { NoStudents } from "./no-students";
 import { StudentsView, type Student } from "./students-view";
@@ -25,6 +26,7 @@ async function StudentsPanel() {
   const allCare = allCareStudents(snapshot.courses);
   const veterans = veteransOf(snapshot.courses);
   const messaged = messagedToday();
+  const doubt = doubtsNow((await requireUser()).id);
   const due = dueToday(snapshot, now);
   const students = new Map<number, Student>();
   for (const course of snapshot.courses) {
@@ -34,11 +36,12 @@ async function StudentsPanel() {
       loginId: course.loginId,
       name: course.name,
       kakaoName: links.get(course.studentId) ?? null,
+      doubt: links.has(course.studentId) ? null : doubt({ id: course.studentId, name: course.name }),
       autoOff: off.has(course.studentId),
       allCare: allCare.has(course.studentId),
       veteran: veterans.get(course.studentId) ?? null,
       weekNotes: {},
-      busy: messaged.get(links.get(course.studentId) ?? "") ?? (due.has(course.studentId) ? `${due.get(course.studentId)} 자동발송 예정` : null),
+      busy: messaged.students.get(course.studentId) ?? messaged.names.get(links.get(course.studentId) ?? course.name) ?? (due.has(course.studentId) ? `${due.get(course.studentId)} 자동발송 예정` : null),
       courses: [],
     };
     // Only the weeks that can still be attended: the others are not needed there, and there are many.
@@ -51,7 +54,8 @@ async function StudentsPanel() {
   const guests = new Map<string, Student>();
   for (const { id, name } of friends) {
     if (taken.has(name) || guests.has(name)) continue;
-    guests.set(name, { id: -id, loginId: "", name: callName(name), kakaoName: name, autoOff: false, allCare: false, veteran: null, weekNotes: {}, busy: messaged.get(name) ?? null, courses: [] });
+    const busy = messaged.names.get(name) ?? [...messaged.byName].find(([student]) => isCalled(name, student))?.[1] ?? null;
+    guests.set(name, { id: -id, loginId: "", name: callName(name), kakaoName: name, doubt: null, autoOff: false, allCare: false, veteran: null, weekNotes: {}, busy, courses: [] });
   }
   const friendGroups = (await getGroups())
     .map(({ id, name }) => ({ id, name, names: friends.filter((friend) => friend.groupIds.includes(id)).map((friend) => friend.name) }))

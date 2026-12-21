@@ -7,7 +7,8 @@ import { blankLeft, careBroken, isRuleKind, RULE_INFO, tokensFor, unknownTokens,
 import { atTime, isSendTime, localDate } from "./auto/schedule";
 import { audienceOf, forgetEmptyRuns, getRule, getRun, getRules, leftSomeoneOut, MAX_TEXT, SKIP_LABELS, skippedNote } from "./auto/store";
 import { db, getSetting, setSetting, transaction } from "./db";
-import { attachmentsProblem, filesOf, storeFiles } from "./jobs";
+import { attachmentsProblem } from "./attachments";
+import { filesOf, storeFiles } from "./jobs";
 import { currentSnapshot } from "./students";
 
 const isDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().startsWith(value);

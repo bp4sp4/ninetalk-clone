@@ -1,11 +1,13 @@
 // Message attachments: images (sent as photos) and other files (sent as KakaoTalk files).
 // Shared by the compose screen and the server action, so both apply the same rules.
 
-export const MAX_ATTACHMENTS = 5;
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
-/** All attachments of one message together (the upload and the hand-over to the PC program carry them at once). */
-export const MAX_TOTAL_BYTES = 25 * 1024 * 1024;
+// As many files as wanted. The PC program takes these sizes too (daemon HttpServer.cs, daemon-mac server.mjs).
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
+/** All attachments of one message together: the upload (next.config.ts) and the hand-over to the PC program carry them at once. */
+export const MAX_TOTAL_BYTES = 100 * 1024 * 1024;
+/** PC programs up to 0.1.18 take no more than this many ("multi" in /status: no such limit). */
+export const OLD_MAX_ATTACHMENTS = 5;
 
 export const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
@@ -19,9 +21,21 @@ export function attachmentProblem(file: { name: string; type: string; size: numb
   const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
   if (BLOCKED_EXTENSIONS.has(extension)) return `실행 파일은 보낼 수 없습니다: ${file.name}`;
   if (file.size === 0) return `빈 파일입니다: ${file.name}`;
-  if (isImageType(file.type)) return file.size > MAX_IMAGE_BYTES ? `사진은 5MB까지입니다: ${file.name}` : null;
-  return file.size > MAX_DOCUMENT_BYTES ? `파일은 20MB까지입니다: ${file.name}` : null;
+  if (isImageType(file.type)) return file.size > MAX_IMAGE_BYTES ? `사진은 한 장에 10MB까지입니다: ${file.name}` : null;
+  return file.size > MAX_DOCUMENT_BYTES ? `파일은 하나에 50MB까지입니다: ${file.name}` : null;
 }
+
+/** Why these cannot be attached together, or null when they can. */
+export function attachmentsProblem(files: readonly { name: string; type: string; size: number }[]): string | null {
+  for (const file of files) {
+    const problem = attachmentProblem(file);
+    if (problem) return problem;
+  }
+  return totalProblem(files.reduce((sum, file) => sum + file.size, 0));
+}
+
+export const totalProblem = (total: number): string | null =>
+  total > MAX_TOTAL_BYTES ? `사진·파일은 개수 제한 없이 합쳐서 100MB까지입니다(지금 ${formatBytes(total)}).` : null;
 
 export function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes}B`;

@@ -65,9 +65,9 @@ sealed class QtSender(QtKakao start, SendSession job)
     /// Returns null when everything went out (dry-run: would have), otherwise an error code, as
     /// <see cref="KakaoSender.SendOneAsync"/> does (with <see cref="KakaoSender.StopSuffix"/> when it would fail for everyone).
     /// </summary>
-    public async Task<string?> SendOneAsync(string name, string text, IReadOnlyList<string> photos, IReadOnlyList<string> files, bool attachFirst, bool dryRun)
+    public async Task<string?> SendOneAsync(string name, bool byName, IReadOnlyList<string> texts, IReadOnlyList<string> photos, IReadOnlyList<string> files, bool attachFirst, bool dryRun)
     {
-        text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        texts = texts.Select(text => text.Replace("\r\n", "\n").Replace('\r', '\n')).ToList();
         kakao = await kakao.OpenAsync(log, Never);
         job.User.Remember(processId, kakao.Main);
         // Minimized: nothing to click. Maximized: rows that come in by scrolling are not reported (QtKakao.Nudge).
@@ -80,9 +80,11 @@ sealed class QtSender(QtKakao start, SendSession job)
         if (Native.IsZoomed(kakao.Main)) throw new InvalidOperationException("카카오톡 창이 최대화되어 있습니다. 원래 크기로 줄인 뒤 다시 시도해 주세요.");
         try
         {
-            if (await SearchAsync(name) is string problem) return problem;
-            var (chat, openedByUs) = await OpenChatAsync(name);
-            return chat == IntPtr.Zero ? "send_failed" : await SendInAsync(chat, openedByUs, name, text, photos, files, attachFirst, dryRun);
+            var (problem, friend) = await SearchAsync(name, byName);
+            if (problem is not null) return problem;
+            // From here on by the friend's name in KakaoTalk, which is also the chat's title.
+            var (chat, openedByUs) = await OpenChatAsync(friend);
+            return chat == IntPtr.Zero ? "send_failed" : await SendInAsync(chat, openedByUs, friend, texts, photos, files, attachFirst, dryRun);
         }
         finally
         {
@@ -132,14 +134,14 @@ sealed class QtSender(QtKakao start, SendSession job)
 
     static Point Middle(Rectangle box) => new(box.Left + box.Width / 2, box.Top + box.Height / 2);
 
-    static bool IsMatch(QtRow row, string name) => row.IsFriend && KakaoNames.Same(QtFriendWalk.NameOf(row.Text), name);
+    static bool IsMatch(QtRow row, string name, bool byName = false) => row.IsFriend && KakaoNames.Fits(QtFriendWalk.NameOf(row.Text), name, byName);
 
-    static List<Found> Matches(List<Found> rows, string name) => rows.Where(found => IsMatch(found.Row, name)).ToList();
+    static List<Found> Matches(List<Found> rows, string name, bool byName = false) => rows.Where(found => IsMatch(found.Row, name, byName)).ToList();
 
     static bool SameRows(List<Found> a, List<Found> b) => a.Select(found => found.Row).SequenceEqual(b.Select(found => found.Row));
 
-    /// <summary>Searches for the name and leaves its row on screen. Returns the error code when it is not exactly one friend.</summary>
-    async Task<string?> SearchAsync(string name)
+    /// <summary>Searches for the name and leaves its row on screen. Returns the error code when it is not exactly one friend, else that friend's name.</summary>
+    async Task<(string? Problem, string Friend)> SearchAsync(string name, bool byName)
     {
         var field = await OpenSearchAsync();
         // An open search may show recent searches before anything is typed.
@@ -166,16 +168,21 @@ sealed class QtSender(QtKakao start, SendSession job)
                 await Task.Delay(200);
             }
             if (ValueOf(field) != name) throw new InvalidOperationException("카카오톡 검색창에 이름이 들어가지 않았습니다.");
-            var (people, rows) = await ResultsAsync(name, before);
+            var (people, rows) = await ResultsAsync(name, byName, before);
             log($"  검색 결과: 이 이름의 친구 {people}명 ({string.Join(", ", rows.GroupBy(found => found.Row.Kind).Select(g => $"{g.Key} {g.Count()}"))})");
-            if (people > 0) return people == 1 ? null : "duplicate_name";
+            if (people > 1) return ("duplicate_name", name);
+            if (people == 1)
+            {
+                if (!byName) return (null, name);
+                return Matches(rows, name, byName) is [var row, ..] ? (null, QtFriendWalk.NameOf(row.Row.Text)) : ("send_failed", name);
+            }
             if (rows.Count > 0 && !SameRows(rows, before)) break; // the search works, the friend is not there
         }
-        return "not_found";
+        return ("not_found", name);
     }
 
     /// <summary>Waits for the results, looks through all friends among them and leaves the name's row on screen.</summary>
-    async Task<(int People, List<Found> Rows)> ResultsAsync(string name, List<Found> before)
+    async Task<(int People, List<Found> Rows)> ResultsAsync(string name, bool byName, List<Found> before)
     {
         var clock = Stopwatch.StartNew();
         var rows = new List<Found>();
@@ -188,7 +195,7 @@ sealed class QtSender(QtKakao start, SendSession job)
             rows = next;
             // Results arrive in parts: taken once nothing changed for a moment. The same rows as before the name
             // was typed may still be the old ones, and an empty list may still fill up, so both get longer.
-            bool sure = Matches(rows, name).Count > 0 && !SameRows(rows, before);
+            bool sure = Matches(rows, name, byName).Count > 0 && !SameRows(rows, before);
             if (same >= 3 && clock.ElapsedMilliseconds >= (sure ? 700 : 2500)) break;
         }
 
@@ -216,9 +223,9 @@ sealed class QtSender(QtKakao start, SendSession job)
             rows = next;
         }
         // Two rows are two people, even if it were one friend listed twice: nothing is sent when it is not clear to whom.
-        int people = all.Count(row => IsMatch(row, name));
+        int people = all.Count(row => IsMatch(row, name, byName));
         if (people != 1) return (people, rows);
-        for (; pages > -5 && Matches(rows, name).Count == 0; pages--) rows = await ScrollAsync(rows, 240);
+        for (; pages > -5 && Matches(rows, name, byName).Count == 0; pages--) rows = await ScrollAsync(rows, 240);
         return (people, rows);
     }
 
@@ -462,7 +469,7 @@ sealed class QtSender(QtKakao start, SendSession job)
         return false;
     }
 
-    async Task<string?> SendInAsync(IntPtr chat, bool openedByUs, string name, string text, IReadOnlyList<string> photos, IReadOnlyList<string> files, bool attachFirst, bool dryRun)
+    async Task<string?> SendInAsync(IntPtr chat, bool openedByUs, string name, IReadOnlyList<string> texts, IReadOnlyList<string> photos, IReadOnlyList<string> files, bool attachFirst, bool dryRun)
     {
         bool keepOpen = false, ours = openedByUs;
         int sentSteps = 0, pause = 0; // pause: before the next step
@@ -491,10 +498,11 @@ sealed class QtSender(QtKakao start, SendSession job)
                 return "input_not_empty";
             }
 
-            async Task<string?> TextStep()
+            async Task<string?> TextStep(string text)
             {
                 var (error, keep) = await SendTextAsync(chat, text, dryRun);
                 keepOpen |= keep;
+                pause = KakaoSender.TextPauseMs;
                 return error is null or "unknown_result" || sentSteps == 0 ? error : "partial_sent";
             }
             async Task<string?> AttachStep(string path, string what, int maxUploadMs)
@@ -521,7 +529,7 @@ sealed class QtSender(QtKakao start, SendSession job)
             }
             var steps = photos.Select((path, n) => (Func<Task<string?>>)(() => AttachStep(path, $"사진 {n + 1}", 60_000)))
                 .Concat(files.Select((path, n) => (Func<Task<string?>>)(() => AttachStep(path, $"파일 {n + 1}", 120_000)))).ToList();
-            if (text.Length > 0) steps.Insert(attachFirst ? steps.Count : 0, TextStep);
+            steps.InsertRange(attachFirst ? steps.Count : 0, texts.Select(text => (Func<Task<string?>>)(() => TextStep(text))));
             try
             {
                 foreach (var step in steps)

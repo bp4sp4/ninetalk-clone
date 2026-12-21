@@ -397,3 +397,20 @@ export function fillTemplate(template: string, values: Record<string, string>): 
   });
   return { text, missing: [...missing] };
 }
+
+/**
+ * The same for a message written by hand, where nothing stands in the way of sending: a token without a value takes what
+ * was typed for it (fills), and stays as it is when nothing was. open: the tokens that stayed, or got a typed value.
+ */
+export function fillByHand(template: string, values: Record<string, string>, fills: Record<string, string>): { text: string; open: string[]; left: string[] } {
+  const open = new Set<string>();
+  const left = new Set<string>();
+  const text = template.replace(/\{[^{}\n]*\}/g, (token) => {
+    if (Object.hasOwn(values, token) && values[token]) return values[token];
+    if (token === CARE_START || token === CARE_END) return left.add(token), token;
+    open.add(token);
+    if (Object.hasOwn(fills, token) && fills[token]) return fills[token];
+    return left.add(token), token;
+  });
+  return { text, open: [...open], left: [...left] };
+}

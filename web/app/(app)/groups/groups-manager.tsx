@@ -97,7 +97,8 @@ export function GroupsManager({
   const router = useRouter();
 
   const [chosen, setChosen] = useState<View | null>(null);
-  const [newName, setNewName] = useState("");
+  /** The name of the group being made; null: the form is closed. */
+  const [newName, setNewName] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [oldestFirst, setOldestFirst] = useState(false);
@@ -114,7 +115,6 @@ export function GroupsManager({
   // The group shown may have been deleted.
   const view: View = chosen !== null && (typeof chosen === "string" || groups.some((item) => item.id === chosen)) ? chosen : (groups[0]?.id ?? "all");
   const group = typeof view === "number" ? groups.find((item) => item.id === view)! : null;
-  const place = group ? groups.indexOf(group) : -1;
   const groupNames = useMemo(() => new Map(groups.map((item) => [item.id, item.name])), [groups]);
   const students = useMemo(() => new Set(studentNames), [studentNames]);
   const ungrouped = useMemo(() => friends.filter((friend) => friend.groupIds.length === 0).length, [friends]);
@@ -159,11 +159,15 @@ export function GroupsManager({
     run(
       () => createGroups(names),
       (result) => {
-        setNewName("");
+        setNewName(null);
         open(result.id!);
         setAdding(true);
       },
     );
+  const move = (id: number, direction: "up" | "down") => {
+    setChosen(view); // until one is clicked it is the first group's list that shows: it must not change under the user
+    run(() => moveGroup(id, direction));
+  };
   const putIn = (toId: number, keep: boolean) => {
     if (!placing) return;
     const { ids } = placing;
@@ -189,7 +193,7 @@ export function GroupsManager({
     <button
       type="button"
       aria-current={view === key ? "true" : undefined}
-      className={`flex min-h-11 w-full items-center gap-2 rounded-xl px-3.5 text-left text-[15px] ${view === key ? "bg-accent-soft font-bold text-accent" : "font-medium text-body hover:bg-fill"}`}
+      className={`flex min-h-11 w-full items-center gap-2 rounded-xl px-3.5 text-left text-base ${view === key ? "bg-accent font-bold text-white" : "bg-fill font-medium text-foreground hover:bg-fill-strong"}`}
       onClick={() => open(key)}
     >
       <span className="min-w-0 flex-1 truncate">{name}</span>
@@ -212,15 +216,59 @@ export function GroupsManager({
         />
       )}
       <NoticeBar notice={notice} onClose={() => setNotice(null)} />
-      <div className="grid items-start gap-4 lg:grid-cols-[17rem_minmax(0,1fr)]">
+      <div className="grid items-start gap-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
         <section className="card p-4 lg:sticky lg:top-6" aria-label="그룹 고르기">
-          <ul className="max-h-[50vh] space-y-1 overflow-y-auto">
-            {groups.map((item) => (
-              <li key={item.id}>{tab(item.id, item.name, item.memberCount)}</li>
+          {newName === null ? (
+            <button type="button" className="btn btn-primary btn-big" disabled={pending} onClick={() => setNewName("")}>
+              + 그룹 만들기
+            </button>
+          ) : (
+            <form
+              className="rounded-2xl border-2 border-accent p-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (newName.trim()) create([newName]);
+              }}
+            >
+              <label className="text-[15px] font-bold">
+                새 그룹 이름
+                <input className="input mt-1.5 font-normal" placeholder="예: 1월 상담" value={newName} autoFocus maxLength={30} onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => event.key === "Escape" && setNewName(null)} />
+              </label>
+              <div className="mt-2 flex gap-2">
+                <button type="submit" className="btn btn-primary flex-1 font-bold" disabled={pending || !newName.trim()}>
+                  만들기
+                </button>
+                <button type="button" className="btn" onClick={() => setNewName(null)}>
+                  취소
+                </button>
+              </div>
+            </form>
+          )}
+          {groups.length > 0 && (
+            <div className="mt-4 mb-1.5 flex items-baseline gap-2 px-1">
+              <h2 className="text-[17px] font-bold">내 그룹 {groups.length}개</h2>
+              {groups.length > 1 && <p className="ml-auto text-sm text-muted">▲▼로 순서 바꾸기</p>}
+            </div>
+          )}
+          <ul className="max-h-[50vh] space-y-1.5 overflow-y-auto">
+            {groups.map((item, index) => (
+              <li key={item.id} className="flex items-center gap-1">
+                <div className="min-w-0 flex-1">{tab(item.id, item.name, item.memberCount)}</div>
+                {groups.length > 1 && (
+                  <>
+                    <button type="button" className="btn min-h-11 px-2.5" aria-label={`${item.name} 위로`} title="위로" disabled={pending || index === 0} onClick={() => move(item.id, "up")}>
+                      ▲
+                    </button>
+                    <button type="button" className="btn min-h-11 px-2.5" aria-label={`${item.name} 아래로`} title="아래로" disabled={pending || index === groups.length - 1} onClick={() => move(item.id, "down")}>
+                      ▼
+                    </button>
+                  </>
+                )}
+              </li>
             ))}
           </ul>
           {groups.length === 0 && (
-            <div className="rounded-2xl bg-accent-soft p-4 text-[15px]">
+            <div className="mt-3 rounded-2xl bg-accent-soft p-4 text-[15px]">
               <p className="font-bold">아직 그룹이 없어요</p>
               <p className="mt-1 text-sm text-body">가망 관리에 많이 쓰는 그룹 {STARTERS.length}개를 한 번에 만들 수 있어요. 이름은 나중에 바꿀 수 있어요.</p>
               <button type="button" className="btn btn-primary mt-3 w-full whitespace-normal" disabled={pending} onClick={() => create(STARTERS)}>
@@ -228,19 +276,7 @@ export function GroupsManager({
               </button>
             </div>
           )}
-          <form
-            className="mt-3 flex gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (newName.trim()) create([newName]);
-            }}
-          >
-            <input className="input min-w-0" placeholder="새 그룹 이름" aria-label="새 그룹 이름" value={newName} maxLength={30} onChange={(event) => setNewName(event.target.value)} />
-            <button type="submit" className="btn shrink-0" disabled={pending || !newName.trim()}>
-              만들기
-            </button>
-          </form>
-          <div className="mt-3 space-y-1 border-t border-border pt-3">
+          <div className="mt-4 space-y-1.5 border-t border-border pt-4">
             {tab("all", "모든 카톡 친구", friends.length)}
             {tab("none", "그룹 없는 친구", ungrouped)}
           </div>
@@ -281,19 +317,13 @@ export function GroupsManager({
             </div>
           )}
           {group && renaming === null && (
-            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-sm text-muted">
-              <button type="button" className="underline-offset-2 hover:underline" onClick={() => setRenaming(group.name)}>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" className="btn" onClick={() => setRenaming(group.name)}>
                 이름 바꾸기
-              </button>
-              <button type="button" className="underline-offset-2 hover:underline disabled:opacity-40" disabled={pending || place === 0} onClick={() => run(() => moveGroup(group.id, "up"))}>
-                위로
-              </button>
-              <button type="button" className="underline-offset-2 hover:underline disabled:opacity-40" disabled={pending || place === groups.length - 1} onClick={() => run(() => moveGroup(group.id, "down"))}>
-                아래로
               </button>
               <button
                 type="button"
-                className="text-danger underline-offset-2 hover:underline"
+                className="btn text-danger"
                 disabled={pending}
                 onClick={async () => {
                   if (await ask({ title: `‘${group.name}’ 그룹을 지울까요?`, body: "그룹만 없어지고, 카톡 친구와 메모는 그대로 남습니다.", yes: "지우기" })) run(() => deleteGroup(group.id), () => setChosen(null));
