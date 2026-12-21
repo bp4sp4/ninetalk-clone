@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { AutoBanner } from "@/components/auto-banner";
 import { DaemonStatus } from "@/components/daemon-status";
 import { NavLinks } from "@/components/nav-links";
+import { UpdateBanner } from "@/components/update-banner";
 import { requireUser } from "@/lib/auth";
 import { localMode } from "@/lib/local-mode";
 
@@ -58,6 +59,7 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
       </aside>
       <main className="min-w-0 flex-1 px-4 py-6 md:px-7">
         <AutoBanner />
+        <UpdateBanner />
         {children}
       </main>
     </div>
