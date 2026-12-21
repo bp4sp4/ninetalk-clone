@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PickedOutside } from "@/components/picked-outside";
 import { useConfirm } from "@/components/confirm-sheet";
 import { HistorySheet } from "@/components/history-sheet";
 import { NoticeBar } from "@/components/notice-bar";
@@ -10,7 +11,7 @@ import { useAction } from "@/components/use-action";
 import { addFriends, addToGroup, createGroups, deleteGroup, moveGroup, moveToGroup, removeFromGroup, renameGroup, updateFriend } from "@/lib/actions";
 import type { Friend, Group, LastSent } from "@/lib/data";
 import { parseNames } from "@/lib/message";
-import { putPick } from "@/lib/pick";
+import { putPick, useSent } from "@/lib/pick";
 
 const PAGE_SIZE = 100;
 const FOUND_MOST = 30;
@@ -133,14 +134,20 @@ export function GroupsManager({
     return q && group ? friends.filter((friend) => !friend.groupIds.includes(group.id) && friend.name.toLowerCase().includes(q)) : [];
   }, [friends, group, addQuery]);
 
-  // Only people in the list now: nobody is moved or written to because of a check mark that is out of sight.
-  const checked = shown.filter((friend) => selected.has(friend.id));
-  const allChecked = shown.length > 0 && checked.length === shown.length;
+  // Ticks stay when the search or the group changes; PickedOutside names the ones out of sight.
+  const checked = friends.filter((friend) => selected.has(friend.id));
+  const inList = new Set(shown.map((friend) => friend.id));
+  const outside = checked.filter((friend) => !inList.has(friend.id));
+  const allChecked = shown.length > 0 && shown.every((friend) => selected.has(friend.id));
+  /** Only people of this group can be moved out of it. */
+  const members = group ? checked.filter((friend) => friend.groupIds.includes(group.id)) : checked;
+  const some = members.length < checked.length ? `${members.length}명 ` : "";
+  useSent(() => setSelected(new Set()));
+  const untick = (ids: number[]) => setSelected((current) => new Set([...current].filter((id) => !ids.includes(id))));
 
   const open = (next: View) => {
     setChosen(next);
     setRenaming(null);
-    setSelected(new Set());
     setQuery("");
     setVisible(PAGE_SIZE);
     setAdding(false);
@@ -172,13 +179,14 @@ export function GroupsManager({
     if (!placing) return;
     const { ids } = placing;
     setPlacing(null);
-    const done = () => setSelected((current) => new Set([...current].filter((id) => !ids.includes(id))));
+    const done = () => untick(ids);
     if (group && !keep) run(() => moveToGroup(group.id, toId, ids), done);
     else run(() => addToGroup(toId, ids), done);
   };
   const write = (receivers: Friend[]) => {
-    const whole = group !== null && receivers.length === people.length; // also when all were ticked
-    putPick({ groupId: whole ? group.id : null, title: whole ? group.name : group ? `${group.name}에서 고른 사람` : "고른 친구", friends: receivers.map(({ id, name }) => ({ id, name })) });
+    const inGroup = group !== null && receivers.every((friend) => friend.groupIds.includes(group.id));
+    const whole = inGroup && receivers.length === people.length; // also when all were ticked
+    putPick({ groupId: whole ? group.id : null, title: whole ? group.name : inGroup ? `${group.name}에서 고른 사람` : "고른 친구", friends: receivers.map(({ id, name }) => ({ id, name })) });
     router.push(writePage);
   };
   const saveMemo = () => {
@@ -410,22 +418,25 @@ export function GroupsManager({
             </button>
           </div>
 
-          {shown.length > 0 && (
+          {(shown.length > 0 || checked.length > 0) && (
             <div className="sticky top-0 z-10 mt-3 flex min-h-13 flex-wrap items-center gap-2 bg-surface py-1.5 pl-2">
               <label className="mr-auto flex cursor-pointer items-center gap-3 text-[15px] font-medium">
-                <input type="checkbox" className="check" checked={allChecked} onChange={() => setSelected(allChecked ? new Set() : new Set(shown.map((friend) => friend.id)))} />
+                <input type="checkbox" className="check" disabled={shown.length === 0} checked={allChecked} onChange={() => (allChecked ? untick([...inList]) : setSelected(new Set([...selected, ...inList])))} />
                 {checked.length > 0 ? <strong className="text-accent">{checked.length}명 고름</strong> : `${shown.length}명 모두 고르기`}
               </label>
               {checked.length > 0 && (
                 <>
-                  {others.length > 0 && (
-                    <button type="button" className="btn" disabled={pending} onClick={() => setPlacing({ ids: checked.map((friend) => friend.id), who: `${checked.length}명` })}>
-                      {group ? "다른 그룹으로" : "그룹에 넣기"}
+                  <button type="button" className="text-sm text-muted underline-offset-2 hover:underline" onClick={() => setSelected(new Set())}>
+                    선택 해제
+                  </button>
+                  {others.length > 0 && members.length > 0 && (
+                    <button type="button" className="btn" disabled={pending} onClick={() => setPlacing({ ids: members.map((friend) => friend.id), who: `${members.length}명` })}>
+                      {group ? `${some}다른 그룹으로` : "그룹에 넣기"}
                     </button>
                   )}
-                  {group && (
-                    <button type="button" className="btn" disabled={pending} onClick={() => run(() => removeFromGroup(group.id, checked.map((friend) => friend.id)), () => setSelected(new Set()))}>
-                      그룹에서 빼기
+                  {group && members.length > 0 && (
+                    <button type="button" className="btn" disabled={pending} onClick={() => run(() => removeFromGroup(group.id, members.map((friend) => friend.id)), () => untick(members.map((friend) => friend.id)))}>
+                      {some}그룹에서 빼기
                     </button>
                   )}
                   <button type="button" className="btn btn-primary" disabled={pending} onClick={() => write(checked)}>
@@ -435,6 +446,8 @@ export function GroupsManager({
               )}
             </div>
           )}
+
+          <PickedOutside people={outside} onRemove={untick} />
 
           <ul className="mt-1">
             {shown.slice(0, visible).map((friend) => {

@@ -15,6 +15,8 @@ export type Pick = {
 /** Long enough to open the next page; left unused any longer, they must not turn up in a later visit. */
 const KEEP_MS = 20_000;
 
+/** Handed over people are on the page that writes to them. */
+let handed = false;
 let picked: { pick: Pick; at: number } | null = null;
 
 export const putPick = (pick: Pick) => void (picked = { pick, at: Date.now() });
@@ -25,7 +27,25 @@ export function usePick(receive: (pick: Pick) => void | Promise<void>) {
   useEffect(() => {
     const waiting = picked;
     picked = null;
-    if (waiting && Date.now() - waiting.at < KEEP_MS) received(waiting.pick);
+    if (!waiting || Date.now() - waiting.at >= KEEP_MS) return;
+    handed = true;
+    received(waiting.pick);
+  }, []);
+}
+
+let sent = false;
+
+/** A send request was made on such a page. */
+export const markSent = () => {
+  sent ||= handed;
+  handed = false;
+};
+/** Clears the ticks of the page they came from when it is shown again: left there, they would get the next message too. */
+export function useSent(clear: () => void) {
+  const cleared = useEffectEvent(clear);
+  useEffect(() => {
+    if (sent) cleared();
+    sent = false;
   }, []);
 }
 
