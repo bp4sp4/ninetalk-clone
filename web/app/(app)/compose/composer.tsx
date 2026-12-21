@@ -10,7 +10,7 @@ import { attachmentProblem, attachmentsProblem, formatBytes, isImageType } from 
 import type { Friend, Group, SenderType } from "@/lib/data";
 import { NAME_TOKEN, renderMessage } from "@/lib/message";
 import { callName } from "@/lib/payers";
-import { usePick } from "@/lib/pick";
+import { markSent, usePick } from "@/lib/pick";
 import {
   CUSTOM_LIMITS,
   SPEED_PRESETS,
@@ -160,6 +160,7 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
         setAttachments([]);
         setGroupIds(new Set());
         setExtraIds(new Set());
+        markSent();
         if (result.id) router.push(`/jobs?send=${result.id}`);
         else setSubmitted(true);
       },

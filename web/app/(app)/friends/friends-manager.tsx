@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { PickedOutside } from "@/components/picked-outside";
 import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
 import { addFriends, addToGroup, deleteFriends, setFriendsSenderType, updateFriend } from "@/lib/actions";
@@ -48,6 +49,8 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
 
   const bulkNames = useMemo(() => parseNames(bulkText), [bulkText]);
   const selectedIds = [...selected].filter((id) => friends.some((friend) => friend.id === id));
+  const inList = new Set(filtered.map((friend) => friend.id));
+  const outside = friends.filter((friend) => selected.has(friend.id) && !inList.has(friend.id));
   const allFilteredSelected = filtered.length > 0 && filtered.every((friend) => selected.has(friend.id));
   const duplicateNames = friends.filter((friend) => friend.duplicateCount > 1).length;
 
@@ -59,8 +62,15 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
       return next;
     });
 
+  const setTicked = (ids: number[], on: boolean) =>
+    setSelected((current) => {
+      const next = new Set(current);
+      ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
+      return next;
+    });
+
   const toggleAll = () =>
-    setSelected(allFilteredSelected ? new Set() : new Set(filtered.map((friend) => friend.id)));
+    setTicked(filtered.map((friend) => friend.id), !allFilteredSelected);
 
   const submitAdd = () => {
     const names = mode === "single" ? [singleName] : bulkNames;
@@ -246,6 +256,10 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
             </button>
           </div>
         )}
+
+        <div className="px-4">
+          <PickedOutside people={outside} onRemove={(ids) => setTicked(ids, false)} />
+        </div>
 
         {friends.length === 0 ? (
           <p className="p-10 text-center text-sm text-muted">아직 등록한 친구가 없습니다. 위에서 이름을 추가하거나 CSV를 불러오세요.</p>
