@@ -99,7 +99,7 @@ export async function freshPayers(): Promise<Payer[] | null | undefined> {
 /** student id -> KakaoTalk friend name */
 export const studentLinks = () =>
   new Map((db.prepare("SELECT student_id, kakao_name FROM student_links").all() as { student_id: number; kakao_name: string }[]).map((row) => [row.student_id, row.kakao_name]));
-/** The students of these courses in 올케어반: from the SD site's 보훈대상 여부, or marked by hand where it says nothing. */
+/** The students of these courses in 올케어반: from the SD site's 보훈 coupons, or marked by hand where it says nothing. */
 export const allCareStudents = (courses: readonly Course[]) =>
   careOf(courses, new Set((db.prepare("SELECT student_id FROM student_all_care").all() as { student_id: number }[]).map((row) => row.student_id)));
 /** KakaoTalk name -> why not to write to it again without a look: it got something from this app today, or is about to. */

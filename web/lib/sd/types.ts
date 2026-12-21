@@ -27,7 +27,7 @@ export type Course = {
   statusName: string;
   midTaken: boolean;
   finalTaken: boolean;
-  /** The SD site's 보훈대상 여부; null when the office does not say (an older mini PC file). */
+  /** Has a 보훈 coupon on the SD site (2026-12-21; before that, its 보훈대상 여부); null when the office does not say. */
   veteran: boolean | null;
   semester: Semester;
   weeks: Week[];

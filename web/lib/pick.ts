@@ -19,7 +19,7 @@ let picked: { pick: Pick; at: number } | null = null;
 export const putPick = (pick: Pick) => void (picked = { pick, at: Date.now() });
 
 /** Hands over the people once. A page may stay alive in the background: it asks each time it is shown. */
-export function usePick(receive: (pick: Pick) => void) {
+export function usePick(receive: (pick: Pick) => void | Promise<void>) {
   const received = useEffectEvent(receive);
   useEffect(() => {
     const waiting = picked;

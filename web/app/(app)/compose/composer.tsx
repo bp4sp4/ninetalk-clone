@@ -9,6 +9,7 @@ import { createSendJob } from "@/lib/actions";
 import { MAX_ATTACHMENTS, MAX_TOTAL_BYTES, attachmentProblem, formatBytes, isImageType } from "@/lib/attachments";
 import type { Friend, Group, SenderType } from "@/lib/data";
 import { NAME_TOKEN, renderMessage } from "@/lib/message";
+import { callName } from "@/lib/payers";
 import { usePick } from "@/lib/pick";
 import {
   CUSTOM_LIMITS,
@@ -82,7 +83,7 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
   );
   const talkdownCount = recipients.filter((friend) => friend.senderType === "TalkDown").length;
   const preview = recipients.find((friend) => friend.id === previewId) ?? recipients[0] ?? null;
-  const previewText = preview ? renderMessage(preview.name, preview.senderType, honorific, talkdown) : "";
+  const previewText = preview ? renderMessage(callName(preview.name), preview.senderType, honorific, talkdown) : "";
 
   const searchResults = useMemo(() => {
     const q = friendQuery.trim().toLowerCase();

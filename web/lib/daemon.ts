@@ -172,5 +172,9 @@ export const getSendResult = () => call<SendResult>("/send/result");
  * send_failed too: the Windows PC program also says it when the send button was pressed but stayed active for 5 s.
  */
 export const MAYBE_SENT = new Set(["send_failed", "partial_sent", "unknown_result"]);
+/** Of a request that is over: nothing went out to this person (still pending: it was canceled before their turn). */
+export const certainlyNot = ({ status, error }: { status: string; error: string | null }) => status === "pending" || (status === "failed" && !MAYBE_SENT.has(error ?? ""));
+/** How the title of an automatic notice's request begins. */
+export const AUTO_TITLE = "[자동]";
 
 export const stopSend = () => call<{ ok: boolean }>("/send/stop", { method: "POST", body: "{}" });
