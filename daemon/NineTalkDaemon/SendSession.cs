@@ -10,11 +10,24 @@ sealed class SendSession
     /// <summary>Ctrl+V or Ctrl+T did nothing in a chat behind other windows on this PC, but did in front.</summary>
     public bool KeysNeedFront;
 
-    public SendSession(Action<string> log)
+    /// <summary>Set when the user pressed 중단. Looked at between two messages, never in the middle of one.</summary>
+    public readonly CancellationToken Stop;
+    public bool Stopping => Stop.IsCancellationRequested;
+
+    public SendSession(Action<string> log, CancellationToken stop)
     {
         Log = log;
+        Stop = stop;
         Uploads = new UploadingChats(log);
         User = new UserWindow(Uploads.Holds);
+    }
+
+    /// <summary>Waits before the next message to the same person. False when the user stopped the job: it must not go out.</summary>
+    public async Task<bool> PauseAsync(int ms)
+    {
+        try { await Task.Delay(ms, Stop); }
+        catch (OperationCanceledException) { /* stopped */ }
+        return !Stopping;
     }
 
     /// <summary>
@@ -91,14 +104,14 @@ sealed class UploadingChats(Action<string> log)
     }
 
     /// <summary>Waits for every upload and closes the chats: at the end of a job, and before KakaoTalk is restarted.</summary>
-    public async Task CloseAllAsync()
+    public async Task CloseAllAsync(CancellationToken ct = default)
     {
         await CloseDueAsync();
         if (chats.Count == 0) return;
         log($"사진·파일이 다 올라가기를 기다림: 채팅창 {chats.Count}개, 길어야 {Math.Max(0, (chats.Max(c => c.Until) - DateTime.Now).TotalSeconds):F0}초");
         while (chats.Count > 0)
         {
-            await Task.Delay(300);
+            await Task.Delay(300, ct);
             await CloseDueAsync();
         }
     }

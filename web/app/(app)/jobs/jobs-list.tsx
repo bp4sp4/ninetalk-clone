@@ -34,11 +34,11 @@ const STATUS: Record<JobSummary["status"], { label: string; className: string }>
 const POLL_MS = 1500;
 const RUN_END: Record<Exclude<SendRunState, "running">, string> = {
   done: "발송을 마쳤습니다.",
-  stopped: "발송을 중단했습니다. 남은 사람은 대기 중으로 돌아갑니다.",
+  stopped: "발송을 중단했습니다. 아직 받지 않은 사람은 대기 중으로 남아 있어, ‘보내기’를 누르면 이어서 보냅니다.",
   failed: "PC 프로그램이 발송을 멈췄습니다(카카오톡 상태를 확인하세요). 남은 사람은 대기 중으로 돌아갑니다.",
 };
 
-type ActiveRun = { jobId: number; handled: number; total: number };
+type ActiveRun = { jobId: number; handled: number; total: number; /** 중단 was pressed; the PC program finishes the message it is on. */ stopping?: boolean };
 
 type Support = { images: boolean; files: boolean; multi: boolean };
 const supportOf = (status: DaemonStatus): Support => ({ images: status.images === true, files: status.files === true, multi: status.multi === true });
@@ -137,7 +137,7 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
         if (finished) {
           clearInterval(timer);
           setActive(null);
-          setNotice({ tone: result.state === "done" ? "ok" : "error", text: RUN_END[result.state as Exclude<SendRunState, "running">] });
+          setNotice({ tone: result.state === "failed" ? "error" : "ok", text: RUN_END[result.state as Exclude<SendRunState, "running">] });
         } else {
           setActive((current) => current && { ...current, handled: result.results.length });
         }
@@ -261,6 +261,16 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
     follow(job.id, loaded.payload.recipients.length);
   };
 
+  const stop = async () => {
+    setActive((current) => current && { ...current, stopping: true });
+    try {
+      await stopSend();
+    } catch {
+      setActive((current) => current && { ...current, stopping: false });
+      setNotice({ tone: "error", text: "PC 프로그램이 답하지 않아 중단하지 못했습니다. 다시 눌러 주세요." });
+    }
+  };
+
   /** Says why when the PC program cannot start a send now. */
   const notReady = (status: string) => {
     if (status === "Ready") return false;
@@ -307,14 +317,18 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
       {active && (
         <div className="card mb-4 flex flex-wrap items-center gap-3 p-5" role="status">
           <div className="min-w-0 flex-1">
-            <p className="font-medium">PC 카카오톡으로 보내는 중 · {active.handled} / {active.total}명 처리</p>
-            <p className="text-xs text-muted">이 화면을 닫지 마세요. 사람이 보내는 속도보다 느리게 한 명씩 보냅니다.</p>
+            <p className="font-medium">
+              {active.stopping ? "중단하는 중" : "PC 카카오톡으로 보내는 중"} · {active.handled} / {active.total}명 처리
+            </p>
+            <p className="text-xs text-muted">
+              {active.stopping ? "지금 보내던 것만 마치고 멈춥니다." : "이 화면을 닫지 마세요. 사람이 보내는 속도보다 느리게 한 명씩 보냅니다."}
+            </p>
             <div className="mt-2 h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-fill-strong">
               <div className="h-full bg-accent" style={{ width: `${active.total ? (active.handled / active.total) * 100 : 0}%` }} />
             </div>
           </div>
-          <button type="button" className="btn" onClick={() => stopSend().catch(() => undefined)}>
-            중단
+          <button type="button" className="btn" disabled={active.stopping} onClick={stop}>
+            {active.stopping ? "중단하는 중…" : "중단"}
           </button>
         </div>
       )}

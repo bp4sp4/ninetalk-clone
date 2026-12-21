@@ -126,7 +126,7 @@ PC 카카오톡 친구 탭에서 친구 이름을 읽기 시작합니다. 바로
 - `speed_rate` 1~5: 예전 형식. `interval_ms` 를 모르는 데몬을 위해 같이 보냅니다(1=2000, 2=1200, 3=800, 4=400, 5=200ms에 해당). 데몬은 `interval_ms` 가 있으면 그것을 씁니다.
 - 맥 PC 프로그램과 Windows의 새 카카오톡(`KakaoTalkUI.exe`)은 재시작을 하지 않습니다(`restart` 여도 재시작 없이 계속).
 - 응답: `202 { "ok": true }`. 다른 작업 중이거나 카카오톡이 준비되지 않았으면 `409 { "ok": false, "status": "<현재 status>" }`.
-- 시작하면 `/status` 가 `SendMessage` 가 되고, `current_sent_order`(지금까지 처리한 수)를 넣어 줍니다. 끝나거나 중단되면 `Ready`.
+- 시작하면 `/status` 가 `SendMessage` 가 되고, `current_sent_order`(지금까지 처리한 수)를 넣어 줍니다. 끝나거나 중단되면 `Ready`. Windows 는 `/send/result` 의 `state` 가 먼저 끝나고, 보낸 사진·파일이 다 올라가 채팅창을 닫을 때까지 `FinishingSend` 입니다(그동안 새 `POST /send` 는 409).
 
 **한 명 보낼 때 반드시 지킬 것**
 
@@ -155,7 +155,10 @@ PC 카카오톡 친구 탭에서 친구 이름을 읽기 시작합니다. 바로
 
 ### POST /send/stop
 
-`202 { "ok": true }`. 지금 보내던 한 명까지만 마치고 멈춥니다. `state` 는 `stopped`.
+`202 { "ok": true }`. `state` 는 `stopped`.
+
+- Windows: 지금 보내던 **메시지 하나(사진·파일 하나)** 까지만 마치고 멈춥니다. 그 사람에게 일부가 나갔으면 `partial_sent`, 아무것도 안 나갔으면 결과에 넣지 않습니다(대기로 남음).
+- 맥: 지금 보내던 한 명까지 마치고 멈춥니다.
 
 ## 데스크톱 앱이 쓰는 것
 

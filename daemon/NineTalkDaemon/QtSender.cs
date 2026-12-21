@@ -29,14 +29,12 @@ sealed class QtSender(QtKakao start, SendSession job)
 
     readonly uint processId = start.ProcessId;
     QtKakao kakao = start;
-    bool wasIconic;
     /// <summary>Typed letters arrive as they are; false once a typed name came out wrong.</summary>
     bool typing = true;
 
     public async Task BeginAsync(CancellationToken ct)
     {
         kakao = await kakao.OpenAsync(log, ct);
-        wasIconic = Native.IsIconic(kakao.Main);
     }
 
     /// <summary>Still the same KakaoTalk, signed in and unlocked. Asked again when it gave no clear answer: it may be busy.</summary>
@@ -54,11 +52,6 @@ sealed class QtSender(QtKakao start, SendSession job)
             if (i >= 3 || state is KakaoState.Locked or KakaoState.MultipleKakao) return false;
             await Task.Delay(700);
         }
-    }
-
-    public void End()
-    {
-        if (wasIconic) Native.ShowWindow(kakao.Main, Native.SW_SHOWMINNOACTIVE);
     }
 
     /// <summary>
@@ -82,6 +75,7 @@ sealed class QtSender(QtKakao start, SendSession job)
         {
             var (problem, friend) = await SearchAsync(name, byName);
             if (problem is not null) return problem;
+            if (job.Stopping) return KakaoSender.Stopped;
             // From here on by the friend's name in KakaoTalk, which is also the chat's title.
             var (chat, openedByUs) = await OpenChatAsync(friend);
             return chat == IntPtr.Zero ? "send_failed" : await SendInAsync(chat, openedByUs, friend, texts, photos, files, attachFirst, dryRun);
@@ -189,7 +183,7 @@ sealed class QtSender(QtKakao start, SendSession job)
         int same = 0;
         while (clock.ElapsedMilliseconds < 7000)
         {
-            await Task.Delay(150);
+            await Task.Delay(150, job.Stop);
             var next = Look();
             same = SameRows(next, rows) ? same + 1 : 0;
             rows = next;
@@ -233,7 +227,7 @@ sealed class QtSender(QtKakao start, SendSession job)
     {
         if (rows.Count == 0) return rows;
         kakao.Wheel(Middle(rows[^1].View), delta);
-        await Task.Delay(400);
+        await Task.Delay(400, job.Stop);
         return await SettledAsync();
     }
 
@@ -534,7 +528,7 @@ sealed class QtSender(QtKakao start, SendSession job)
             {
                 foreach (var step in steps)
                 {
-                    await Task.Delay(pause);
+                    if (!await job.PauseAsync(pause)) return sentSteps > 0 ? "partial_sent" : KakaoSender.Stopped;
                     pause = 0;
                     if (await step() is string error) return error;
                     if (!dryRun) sentSteps++;
@@ -612,6 +606,16 @@ sealed class QtSender(QtKakao start, SendSession job)
                 await Task.Delay(1500); // time to look at it
                 Clear(chat);
                 return null;
+            }
+
+            if (job.Stopping)
+            {
+                log("  중단을 눌러 보내기 전에 문구를 지움");
+                if (Clear(chat) && wasIn) return "unknown_result";
+                if (await HeldSoonAsync(chat) is { Length: 0 }) return KakaoSender.Stopped;
+                // Our text is still in there and somebody may send it by hand: not left waiting to be sent again.
+                keepOpen = true;
+                return "send_failed";
             }
 
             pressed = true;

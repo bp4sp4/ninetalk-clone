@@ -138,8 +138,9 @@ static class KakaoSender
             if (rows == 0) return "not_found";
             if (rows > 1) return "duplicate_name";
 
-            // 2. Open the chat with the single result.
-            var (chat, openedByUs) = await OpenChatAsync(kakao, name, byName, s, log, ct);
+            // 2. Open the chat with the single result. Waited for even when stopped: a chat that opens later would be left behind.
+            if (job.Stopping) return Stopped;
+            var (chat, openedByUs) = await OpenChatAsync(kakao, name, byName, s, log, CancellationToken.None);
             await job.User.GiveBackAsync(chat);
             if (chat == IntPtr.Zero) return "send_failed";
 
@@ -259,6 +260,12 @@ static class KakaoSender
                         return null;
                     }
                     if (button is not Point click) { PutBack(); return Failed("전송 버튼 없음"); }
+                    if (job.Stopping)
+                    {
+                        log("  중단을 눌러 보내기 전에 문구를 지움");
+                        Native.ClearText(input);
+                        return sentSteps > 0 ? "partial_sent" : Stopped;
+                    }
 
                     FriendListReader.Click(chat, click.X, click.Y);
                     bool? lit = true;
@@ -342,7 +349,7 @@ static class KakaoSender
                 {
                     foreach (var step in steps)
                     {
-                        await Task.Delay(pause, CancellationToken.None);
+                        if (!await job.PauseAsync(pause)) return sentSteps > 0 ? "partial_sent" : Stopped;
                         pause = 0;
                         if (await step() is string error) return error;
                     }
@@ -506,6 +513,9 @@ static class KakaoSender
 
     /// <summary>Added to an error code when the whole job should stop (SendService strips it).</summary>
     public const string StopSuffix = "_stop";
+
+    /// <summary>The user stopped the job before anything went out to this person: no result, they stay waiting. Never leaves SendService.</summary>
+    public const string Stopped = "stopped";
 
     /// <summary>One thing to send besides the text: an image (pasted) or a file (FilePath, through the file window).</summary>
     sealed record Pasted(string What, Func<ClipboardImage, bool>? Put, long Size, int MaxUploadWaitMs, string? FilePath);
