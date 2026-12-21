@@ -12,7 +12,7 @@ namespace NineTalkDaemon;
 sealed class HttpServer : IDisposable
 {
     public const int Port = 47301;
-    public const string Version = "0.1.19";
+    public const string Version = "0.1.20";
 
     static readonly JsonSerializerOptions Json = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -85,7 +85,7 @@ sealed class HttpServer : IDisposable
                 case ("GET", "/status"):
                     if (sender.IsRunning)
                     {
-                        await Send(res, origin, 200, new { status = "SendMessage", version = Version, images = true, files = true, multi = true, current_sent_order = sender.Processed, last_error = (string?)null });
+                        await Send(res, origin, 200, new { status = sender.Status, version = Version, images = true, files = true, multi = true, current_sent_order = sender.Processed, last_error = (string?)null });
                         break;
                     }
                     var (status, count, checking, error, account) = sync.Status();

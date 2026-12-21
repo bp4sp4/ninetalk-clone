@@ -77,10 +77,11 @@ sealed class TrayContext : ApplicationContext
     void RefreshStatus()
     {
         var (status, count, checking, _, _) = sync.Status();
-        if (sender.IsRunning) (status, count) = ("SendMessage", sender.Processed);
+        if (sender.IsRunning) (status, count) = (sender.Status, sender.Processed);
         var label = status switch
         {
             "SendMessage" => $"발송 중 ({count}명 처리)",
+            "FinishingSend" => "보낸 사진·파일이 올라가는 중",
             "Ready" => "카카오톡 준비됨",
             "GetKaoFriends" => checking is int n ? $"이름 확인 중 ({n}/{count}명)" : $"친구 읽는 중 ({count}명)",
             "NotRunning" => "카카오톡 꺼짐",
@@ -96,8 +97,8 @@ sealed class TrayContext : ApplicationContext
     /// <summary>Not in the middle of a message: whether it went out could not be told afterwards.</summary>
     void ExitByHand()
     {
-        if (sender.IsRunning)
-            MessageBox.Show("지금 메시지를 보내는 중입니다.\n'발송 중단'을 누르고 보내던 사람까지 끝난 뒤에 다시 눌러 주세요.", "한평생톡", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (sender.IsRunning && sender.Status == "SendMessage")
+            MessageBox.Show("지금 메시지를 보내는 중입니다.\n'발송 중단'을 누르고 잠시 뒤에 다시 눌러 주세요.", "한평생톡", MessageBoxButtons.OK, MessageBoxIcon.Information);
         else ExitThread();
     }
 

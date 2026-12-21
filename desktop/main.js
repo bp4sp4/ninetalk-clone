@@ -483,21 +483,32 @@ function confirmQuitWhileSending() {
     } catch {
       return true; // no PC program answering: nothing is being sent
     }
-    if (status !== "SendMessage" || !mainWindow || mainWindow.isDestroyed()) return true;
+    if (!mainWindow || mainWindow.isDestroyed()) return true;
+    if (status === "FinishingSend") {
+      // Everybody has a result and only uploads are waited for (KakaoTalk goes on with those by itself). Nothing to
+      // ask, but the results may not be recorded yet: 발송 내역 does that only while it is shown.
+      await finishLastRecipient();
+      return true;
+    }
+    if (status !== "SendMessage") return true;
     // The question is a sheet on the window: a minimized or hidden window would hide it, and the app would just
     // seem stuck. The window also has to be in front for the 발송 내역 page to record results afterwards.
     if (process.platform === "darwin") app.focus({ steal: true }); // the app may be hidden (Cmd+H) or behind another app
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
+    // The Mac program finishes everything for the person in progress, the Windows one only the message it is on.
+    const mac = process.platform === "darwin";
     const { response } = await dialog.showMessageBox(mainWindow, {
       type: "warning",
-      buttons: ["보내던 사람까지 보내고 종료", "계속 보내기"],
+      buttons: [mac ? "보내던 사람까지 보내고 종료" : "보내던 메시지까지 보내고 종료", "계속 보내기"],
       defaultId: 1,
       cancelId: 1,
       title: "한평생톡",
       message: "메시지를 보내는 중입니다.",
-      detail: "종료하면 지금 보내던 사람까지만 보내고 멈춘 뒤, 결과를 발송 내역에 기록하고 앱을 닫습니다.",
+      detail: mac
+        ? "종료하면 지금 보내던 사람까지만 보내고 멈춘 뒤, 결과를 발송 내역에 기록하고 앱을 닫습니다."
+        : "종료하면 지금 보내던 메시지까지만 보내고 멈춘 뒤, 결과를 발송 내역에 기록하고 앱을 닫습니다. 메시지를 여러 개 받던 사람은 일부만 받을 수 있고, 발송 내역에 표시됩니다.",
     });
     if (response !== 0) {
       if (!blockSends) await autoControl(false); // not while the office's lock is waiting for this answer

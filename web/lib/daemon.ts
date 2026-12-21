@@ -13,6 +13,7 @@ export type DaemonState =
   | "Ready"
   | "GetKaoFriends"
   | "SendMessage"
+  | "FinishingSend"
   | "NotRunning"
   | "LoggedOut"
   | "Locked"
@@ -69,6 +70,8 @@ export const DAEMON_STATE_LABELS: Record<string, string> = {
   Ready: "대기 중",
   GetKaoFriends: "친구 불러오는 중",
   SendMessage: "발송 중",
+  // Everybody has a result; the chats stay open until their photos and files are uploaded. Usually a minute or two.
+  FinishingSend: "방금 보낸 사진·파일이 올라가는 중 (보통 1~2분, 큰 파일은 더 걸림)",
   NotRunning: "카카오톡 꺼짐",
   LoggedOut: "카카오톡 로그아웃",
   Locked: "카카오톡 잠금",

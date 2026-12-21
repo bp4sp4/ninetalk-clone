@@ -84,7 +84,10 @@ sealed class SendService
     /// <summary>Set by the tray: true while a friend read is running, so the two never share the window.</summary>
     public Func<bool>? OtherBusy { get; set; }
 
+    /// <summary>Also after the last person, until the chats that are still uploading are closed (<see cref="Status"/>).</summary>
     public bool IsRunning { get { lock (gate) return running is not null; } }
+    /// <summary>For /status while a job runs: "FinishingSend" once everybody has a result and only uploads are waited for.</summary>
+    public string Status { get { lock (gate) return state == "running" ? "SendMessage" : "FinishingSend"; } }
     public int Processed { get { lock (gate) return processed; } }
 
     public (long jobId, string state, List<Result> results) Snapshot()
@@ -98,7 +101,7 @@ sealed class SendService
         lock (FriendSync.Starting)
         lock (gate)
         {
-            if (running is not null) return "SendMessage";
+            if (running is not null) return state == "running" ? "SendMessage" : "FinishingSend";
             if (OtherBusy?.Invoke() == true) return "GetKaoFriends";
             var (kakaoState, _) = AnyKakao.Detect(out var kakao, out var qt, fresh: true);
             if (kakaoState != KakaoState.Ready || kakao is null && qt is null) return kakaoState.ToString();
@@ -116,7 +119,15 @@ sealed class SendService
 
     public void Stop()
     {
-        lock (gate) running?.Cancel();
+        CancellationTokenSource? cts;
+        lock (gate) cts = running;
+        // Not under the lock and not on this thread: canceling may go on with the job's cleaning up right there,
+        // and the dashboard waits for the answer.
+        _ = Task.Run(() =>
+        {
+            try { cts?.Cancel(); }
+            catch (ObjectDisposedException) { /* the job has just ended */ }
+        });
     }
 
     /// <summary>Runs a job on the calling thread and returns its results (used by --send-test).</summary>
@@ -158,10 +169,10 @@ sealed class SendService
                 ErrorLog.Add("발송", msg);
             Log?.Invoke(msg);
         }
-        var job = new SendSession(Write);
+        var job = new SendSession(Write, ct);
         var qt = newer is null ? null : new QtSender(newer, job);
         var kakao = classic!; // not used when qt is set
-        bool wasShown = qt is not null || kakao.MainShown, wasIconic = qt is null && Native.IsIconic(kakao.Main);
+        bool wasShown = qt is not null || kakao.MainShown;
         bool wasChatTab = qt is null && kakao.ChatTabSelected;
         var s = qt is null ? Native.GetDpiForWindow(kakao.Main) / 96.0 : 1;
         string finalState = "done";
@@ -225,9 +236,17 @@ sealed class SendService
                         error = qt is not null ? await qt.SendOneAsync(r.Name, r.ByName, r.Texts, photoPaths,
                             filePaths, attachments.ImageFirst, dryRun)
                             : await KakaoSender.SendOneAsync(kakao, r.Name, r.ByName, r.Texts, attachments.Images,
-                            filePaths, attachments.ImageFirst, dryRun, job, CancellationToken.None);
+                            filePaths, attachments.ImageFirst, dryRun, job, ct);
                     }
+                    // Only while searching or before the first message: later waits are not canceled.
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { error = KakaoSender.Stopped; }
                     catch (Exception ex) { Write($"  #{r.Id}: {ex.Message}"); error = "send_failed"; }
+                }
+                if (error == KakaoSender.Stopped)
+                {
+                    Write($"{i + 1}/{recipients.Count} #{r.Id}: 중단 (이 사람에게는 아무것도 보내지 않음, 대기로 돌아감)");
+                    finalState = "stopped";
+                    break;
                 }
                 // "_stop": a file step that would fail the same way for everyone; recorded without the marker.
                 bool stopJob = error?.EndsWith(KakaoSender.StopSuffix) == true;
@@ -254,6 +273,8 @@ sealed class SendService
                     break;
                 }
 
+                // Stopped in the middle of this person's messages: they have a result (partial_sent).
+                if (ct.IsCancellationRequested && error is not null) { finalState = "stopped"; break; }
                 if (i == recipients.Count - 1) break;
                 try { await Task.Delay(settings.IntervalMs, ct); }
                 catch (OperationCanceledException) { finalState = "stopped"; break; }
@@ -272,7 +293,7 @@ sealed class SendService
                         restartSkipped = true;
                         continue;
                     }
-                    await job.Uploads.CloseAllAsync();
+                    await job.Uploads.CloseAllAsync(ct);
                     await job.Uploads.WaitAllAsync(ct);
                     if (ct.IsCancellationRequested) { finalState = "stopped"; break; }
                     if (job.Uploads.AnyStuck)
@@ -300,27 +321,18 @@ sealed class SendService
         }
         finally
         {
+            // Everybody has a result: the dashboard need not wait for the uploads.
+            lock (gate) state = finalState;
+            Write($"발송 끝: {finalState}");
             // Also after a stop: closing a chat during an upload would drop what was sent already.
             try { await job.Uploads.CloseAllAsync(); } catch { /* left open */ }
             try
             {
-                qt?.End();
+                // KakaoTalk's window stays where it is, also when it was hidden or minimized before.
                 if (wasChatTab) FriendListReader.Click(kakao.OnlineView, (int)Math.Round(FriendListReader.TabX * s), (int)Math.Round(FriendListReader.ChatTabY * s));
-                if (!wasShown)
-                {
-                    // KakaoTalk brings its main window back when a chat it opened closes, sometimes
-                    // after we hid it, so hide again once things settle.
-                    for (int i = 0; i < 3; i++)
-                    {
-                        Native.ShowWindow(kakao.Main, wasIconic ? Native.SW_SHOWMINNOACTIVE : Native.SW_HIDE);
-                        await Task.Delay(700);
-                        if (!kakao.MainShown) break;
-                    }
-                }
             }
             catch { /* restoring is best effort */ }
-            lock (gate) { state = finalState; running = null; }
-            Write($"발송 끝: {finalState}");
+            lock (gate) running = null;
             if (filePaths.Count + photoPaths.Count > 0)
                 _ = Task.Delay(TimeSpan.FromMinutes(5)).ContinueWith(_ =>
                 {
