@@ -93,6 +93,49 @@ export function findPayer(kakaoName: string, payers: Payer[]): PayerMatch | null
   return best;
 }
 
+/** Said right after the name, it is somebody else: "홍길동 어머니". */
+const RELATIVE = /^\s*(어머니|아버지|어머|아버|부모|엄마|아빠|남편|아내|보호자|학부모|이모|삼촌|언니|오빠|누나|형|동생|딸|아들|친구|소개|지인)/;
+/** Said anywhere else, it is somebody of the family: "홍길동(어머니)", "홍길동 1234 와이프", "[엄마]홍길동". */
+const FAMILY = /어머니|어머님|아버지|아버님|엄마|아빠|부모|남편|와이프|배우자|보호자|할머니|할아버지|모친|부친|동생|삼촌|언니|오빠|누나|아들|시누이|(?<!\p{L})(아내|신랑|신부|이모|고모|며느리|사위|장모|장인|처남|처제|형부|형수|매형|조카|가족|자녀|친?형님?(?!\p{L}))|딸님?(?!\p{L})/u;
+/** Names in a row are a group chat: "홍길동, 김철수". */
+const MORE_NAMES = /^\s*[,，&]\s*\p{L}/u;
+/**
+ * The friend is called this: "등사복)홍길동 1234 고졸" is 홍길동; "홍길동 어머니" and "김철수 5555 (소개)홍길동" are not.
+ * The PC program looks a student without a KakaoTalk name up by the same rule (KakaoNames.Called in KakaoPick.cs).
+ */
+export function isCalled(kakaoName: string, name: string): boolean {
+  const wanted = plain(name);
+  if (!wanted || !plain(kakaoName).includes(wanted)) return false;
+  const { text, label } = labelOf(kakaoName);
+  for (let at = text.indexOf(wanted); at >= 0; at = text.indexOf(wanted, at + 1)) {
+    const before = text.slice(0, at);
+    const after = text.slice(at + wanted.length);
+    if (LETTER.test(before.at(-1) ?? "") || LETTER.test(after[0] ?? "") || RELATIVE.test(after)) continue;
+    if (FAMILY.test(before) || FAMILY.test(after) || MORE_NAMES.test(after)) continue;
+    if (!LETTER.test(before) || text.length - label.length === at) return true;
+  }
+  return false;
+}
+
+/**
+ * Why a student without a KakaoTalk name must not be looked up by name, or null: the one friend of that name may be
+ * somebody else. people: every student known, also those who finished.
+ */
+export function nameDoubts(people: readonly { id: number; name: string }[], links: ReadonlyMap<number, string>, friendNames: readonly string[], payers: readonly Payer[]) {
+  const linked = [...links];
+  const friends = friendNames.map(plain);
+  const byName = new Map<string, Set<number>>();
+  for (const { id, name } of [...people, ...payers]) byName.set(plain(name), (byName.get(plain(name)) ?? new Set()).add(id));
+  const payerById = new Map(payers.map((payer) => [payer.id, payer]));
+  return ({ id, name }: { id: number; name: string }): string | null => {
+    if (linked.some(([other, kakaoName]) => other !== id && isCalled(kakaoName, name))) return "이름이 같은 다른 학생이 카톡 친구와 연결되어 있어요. 카톡 이름을 넣어 주세요.";
+    if ([...(byName.get(plain(name)) ?? [])].some((other) => other !== id)) return "이름이 같은 학생이 또 있어 엉뚱한 사람에게 갈 수 있어요. 카톡 이름을 넣어 주세요.";
+    const payer = payerById.get(id);
+    const hows = payer ? friends.filter((friend) => friend.includes(plain(name)) && isCalled(friend, name)).map((friend) => compare(labelOf(friend), payer)) : [];
+    return hows.includes("number") && !hows.includes("sure") ? "이름이 같은 카톡 친구의 전화번호 뒷자리가 이 학생과 달라요. 맞는 친구면 카톡 이름으로 넣어 주세요." : null;
+  };
+}
+
 export type Offer = { id: number; name: string; kakaoName: string; /** The number is the same too, not only the name. */ sure: boolean };
 
 /**

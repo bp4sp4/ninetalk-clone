@@ -52,7 +52,7 @@ let sendJob = { job_id: null, state: "done", results: [], timer: null, stopReque
 
 function startSendJob({ job_id, recipients, interval_ms, split_send_count, send_mode, images = [], files = [], image_first }) {
   const attachments = { images: images.map((file) => file.name), files: files.map((file) => file.name), image_first };
-  received.push({ job_id, recipients: recipients.map(({ name, text }) => ({ name, text })), ...attachments });
+  received.push({ job_id, recipients: recipients.map(({ name, text, texts, by_name }) => ({ name, text, texts, by_name })), ...attachments });
   sendJob = { job_id, state: "running", results: [], timer: null, stopRequested: false };
   state.status = "SendMessage";
   console.log(`send job ${job_id}: ${recipients.length} recipients, ${interval_ms}ms, ${send_mode} every ${split_send_count}`);
@@ -127,6 +127,7 @@ createServer(async (req, res) => {
         version: "0.0.0-mock",
         images: TAKES_FILES,
         files: TAKES_FILES,
+        multi: TAKES_FILES,
         current_sync_cnt: state.syncCount,
         current_check_cnt: null,
         current_sent_order: state.status === "SendMessage" ? sendJob.results.length : undefined,

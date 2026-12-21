@@ -35,6 +35,8 @@ export type DaemonStatus = {
   images?: boolean;
   /** True when this PC program can send other files ("files" in POST /send; the Windows one from 0.1.6). */
   files?: boolean;
+  /** True when it takes several messages per person ("texts"), any number of photos and files, and "by_name" (from 0.1.19). */
+  multi?: boolean;
   /**
    * Windows, when more than one KakaoTalk may be involved: "sandboxed" = the only one running is in a sandbox and is
    * used; "plain_of_several" = the normal one is used and another, in a sandbox, is not. null otherwise.
@@ -82,13 +84,14 @@ export const DAEMON_STATE_LABELS: Record<string, string> = {
 const BAD_REQUEST_LABELS: Record<string, string> = {
   images_not_supported: "이 PC 프로그램은 이미지를 보낼 수 없습니다. 앱을 새 버전으로 업데이트해 주세요.",
   files_not_supported: "이 PC 프로그램은 파일을 보낼 수 없습니다. PC 프로그램(한평생톡)을 최신 버전으로 업데이트해 주세요.",
-  "file too large or empty": "파일이 너무 크거나 비어 있습니다 (20MB까지).",
+  "file too large or empty": "파일이 너무 크거나 비어 있습니다 (하나에 50MB까지).",
   "file name not allowed": "보낼 수 없는 파일 이름이나 형식입니다(실행 파일 등).",
-  "at most 5 attachments": "사진·파일은 합쳐서 5개까지 보낼 수 있습니다.",
+  "at most 5 attachments": "이 PC 프로그램은 사진·파일을 5개까지만 보낼 수 있습니다. 앱을 새 버전으로 업데이트해 주세요.",
   "unsupported image type": "PC 프로그램이 보낼 수 없는 이미지 형식입니다. PNG·JPG·GIF 로 바꿔 주세요.",
   "not a valid image": "이미지 파일이 손상되었거나 열 수 없습니다.",
   "image too large or empty": "이미지가 너무 크거나 비어 있습니다 (장당 10MB까지).",
-  "at most 5 images": "이미지는 5장까지 보낼 수 있습니다.",
+  "at most 5 images": "이 PC 프로그램은 사진을 5장까지만 보낼 수 있습니다. 앱을 새 버전으로 업데이트해 주세요.",
+  "too many texts": "한 사람에게 이어 보내는 메시지가 너무 많습니다.",
   "text or images required": "보낼 문구나 이미지가 없습니다.",
 };
 
@@ -151,7 +154,7 @@ export type SendResult = {
 
 export const SEND_ERROR_LABELS: Record<string, string> = {
   not_found: "카카오톡 친구에서 찾지 못함",
-  duplicate_name: "같은 이름 친구가 여러 명",
+  duplicate_name: "같은 이름 친구가 여러 명이거나, 한 명인지 확인하지 못함",
   room_mismatch: "채팅방 이름이 달라 보내지 않음",
   send_failed: "전송 실패",
   kakao_not_ready: "카카오톡 준비 안 됨",
@@ -163,7 +166,7 @@ export const SEND_ERROR_LABELS: Record<string, string> = {
 
 /** Starts sending; the payload comes from the getSendPayload server action. */
 export const startSend = (payload: unknown) =>
-  call<{ ok: boolean }>("/send", { method: "POST", body: JSON.stringify(payload) }, 30000);
+  call<{ ok: boolean }>("/send", { method: "POST", body: JSON.stringify(payload) }, 120_000); // up to 100MB of files are read and written first
 
 export const getSendResult = () => call<SendResult>("/send/result");
 

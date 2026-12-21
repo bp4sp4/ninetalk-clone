@@ -30,7 +30,9 @@ const weeks = semesters.flatMap((s, index) => {
 });
 
 const course = (id, studentId, name, semester, lecture, extra = {}) => ({
-  id, studentId, loginId: `test${studentId}`, name, semester, lecture, progress: 10 + (id * 7) % 80, status: "004002", statusName: "학습중", mid: "074001", final: "074001", ...extra,
+  id, studentId, loginId: `test${studentId}`, name, semester, lecture, progress: 10 + (id * 7) % 80, status: "004002", statusName: "학습중", mid: "074001", final: "074001",
+  veteran: studentId % 5 === 0, // 보훈특별반: 최미응, 한세번
+  ...extra,
 });
 const STUDENTS = {
   staff1: [

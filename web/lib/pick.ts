@@ -8,7 +8,8 @@ export type Pick = {
   /** The whole of this group; null: people ticked one by one. */
   groupId: number | null;
   title: string;
-  friends: { id: number; name: string }[];
+  /** studentId: one of the students, whatever KakaoTalk name they have or will get. */
+  friends: { id: number; name: string; studentId?: number }[];
 };
 
 /** Long enough to open the next page; left unused any longer, they must not turn up in a later visit. */
@@ -26,4 +27,15 @@ export function usePick(receive: (pick: Pick) => void | Promise<void>) {
     picked = null;
     if (waiting && Date.now() - waiting.at < KEEP_MS) received(waiting.pick);
   }, []);
+}
+
+let reviewed: { jobId: number; at: number } | null = null;
+
+/** This request was looked over person by person a moment ago: 발송 내역 sends it without asking again. Never by an address, which could be opened any time. */
+export const markReviewed = (jobId: number) => void (reviewed = { jobId, at: Date.now() });
+/** Whether it was; true only once. */
+export function takeReviewed(jobId: number): boolean {
+  const mark = reviewed;
+  reviewed = null;
+  return mark?.jobId === jobId && Date.now() - mark.at < KEEP_MS;
 }

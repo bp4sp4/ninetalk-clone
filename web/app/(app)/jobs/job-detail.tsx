@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { reasonOf, sentLabel, SENT_STYLE } from "@/components/history-sheet";
+import { Messages, reasonOf, sentLabel, SENT_STYLE } from "@/components/history-sheet";
 import type { useConfirm } from "@/components/confirm-sheet";
 import { useAction } from "@/components/use-action";
 import { getJobPeople, resendJob, setJobMemo, type SentTo } from "@/lib/actions";
@@ -46,7 +46,7 @@ export function JobDetail({ job, writePage, action, ask, busy }: { job: JobSumma
     if (memo.trim() !== job.memo) saving.run(() => setJobMemo(job.id, memo));
   };
   const otherText = () => {
-    putPick({ groupId: null, title: "다시 보낼 사람", friends: who.map(({ friendId, name }) => ({ id: friendId ?? 0, name })) });
+    putPick({ groupId: null, title: "다시 보낼 사람", friends: who.map(({ friendId, name, studentId }) => ({ id: friendId ?? 0, name, studentId: studentId ?? undefined })) });
     router.push(writePage);
   };
   return (
@@ -102,11 +102,13 @@ export function JobDetail({ job, writePage, action, ask, busy }: { job: JobSumma
               <li key={person.id}>
                 <details className="py-1">
                   <summary className="cursor-pointer text-[15px]">
-                    <span className="font-medium">{person.name}</span> <span className={`tag ml-1 ${SENT_STYLE[person.status]}`}>{person.status === "pending" && over ? "안 보냄" : sentLabel(person)}</span>
+                    <span className="font-medium">{person.status === "pending" ? person.name : person.nameThen}</span>
+                    {person.status !== "pending" && person.name !== person.nameThen && <span className="text-sm text-muted"> (지금 이름 {person.name})</span>}
+                    {person.byName && <span className="text-sm text-muted"> (학생 이름으로 찾음)</span>} <span className={`tag ml-1 ${SENT_STYLE[person.status]}`}>{person.status === "pending" && over ? "안 보냄" : sentLabel(person)}</span>
                     {person.again && <span className="tag ml-1 bg-fill-strong text-body">다른 발송으로 받음</span>}
                     {person.error && <span className="ml-1.5 text-sm text-muted">{reasonOf(person.error)}</span>}
                   </summary>
-                  <p className="mt-1 mb-2 rounded-2xl bg-surface p-3.5 text-[15px] leading-relaxed break-words whitespace-pre-wrap">{person.text || "(문구 없음)"}</p>
+                  <Messages text={person.text} className="mt-1 mb-2 rounded-2xl bg-surface p-3.5" />
                 </details>
               </li>
             ))}

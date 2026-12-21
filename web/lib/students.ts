@@ -3,7 +3,7 @@ import "server-only";
 import { MAYBE_SENT } from "./daemon";
 import { db, getSetting, setSetting, transaction } from "./db";
 import { fetchStudents, OFFICE_ORIGIN, OfficeError, TOKEN_MARK } from "./office";
-import type { Payer } from "./payers";
+import { nameDoubts, type Payer } from "./payers";
 import { careOf } from "./auto/rules";
 import { parseSnapshot, type Course, type Snapshot } from "./sd/types";
 
@@ -51,7 +51,7 @@ function changeOwner(snapshot: Snapshot) {
     // Not sent yet, so for the previous person's friends: the same name may be somebody else in this KakaoTalk.
     if (before) db.exec("UPDATE send_jobs SET status = 'canceled' WHERE status = 'queued'");
     // Student numbers of another site mean other people.
-    if (before?.split(" ")[0] !== OFFICE_ORIGIN) db.exec("DELETE FROM student_auto_off; DELETE FROM student_all_care; DELETE FROM auto_sends");
+    if (before?.split(" ")[0] !== OFFICE_ORIGIN) db.exec("DELETE FROM student_auto_off; DELETE FROM student_all_care; DELETE FROM auto_sends; UPDATE send_job_recipients SET student_id = NULL");
     setSetting("sd_owner", owner);
   });
 }
@@ -102,22 +102,36 @@ export const studentLinks = () =>
 /** The students of these courses in 올케어반: from the SD site's 보훈 coupons, or marked by hand where it says nothing. */
 export const allCareStudents = (courses: readonly Course[]) =>
   careOf(courses, new Set((db.prepare("SELECT student_id FROM student_all_care").all() as { student_id: number }[]).map((row) => row.student_id)));
-/** KakaoTalk name -> why not to write to it again without a look: it got something from this app today, or is about to. */
-export function messagedToday(): Map<string, string> {
+/** Tells why a student without a KakaoTalk name must not be looked up by name (nameDoubts), as things stand now. */
+export function doubtsNow(userId: number) {
+  const snapshot = currentSnapshot();
+  const friends = db.prepare("SELECT name FROM friends WHERE user_id = ?").all(userId) as { name: string }[];
+  return nameDoubts((snapshot?.courses ?? []).map((course) => ({ id: course.studentId, name: course.name })), studentLinks(), friends.map((friend) => friend.name), snapshot?.payers ?? []);
+}
+/**
+ * Why not to write to somebody again without a look: they got something from this app today, or are about to.
+ * names: by KakaoTalk name; students: by id, whatever name was used then; byName: student names that were looked up.
+ */
+export function messagedToday(): { names: Map<string, string>; students: Map<number, string>; byName: Map<string, string> } {
   const rows = db
     .prepare(
-      `SELECT r.name, r.status, r.error, date(j.created_at, 'localtime') = date('now', 'localtime') AS today
+      `SELECT r.name, r.student_id, r.by_name, r.status, r.error, date(j.created_at, 'localtime') = date('now', 'localtime') AS today
        FROM send_job_recipients r JOIN send_jobs j ON j.id = r.job_id
        WHERE (r.status = 'pending' AND j.status IN ('queued', 'sending')) OR (r.status != 'pending' AND j.created_at >= datetime('now', '-2 days'))`,
     )
-    .all() as { name: string; status: string; error: string | null; today: number }[];
-  const names = new Map<string, string>();
-  for (const { name, status, error, today } of rows) {
-    if (status === "pending") names.set(name, "발송 대기 중");
-    else if (today && status === "sent" && !names.has(name)) names.set(name, "오늘 보냄");
-    else if (today && status === "failed" && MAYBE_SENT.has(error ?? "") && !names.has(name)) names.set(name, "갔는지 확인 필요");
+    .all() as { name: string; student_id: number | null; by_name: number; status: string; error: string | null; today: number }[];
+  const [names, byName, students] = [new Map<string, string>(), new Map<string, string>(), new Map<number, string>()];
+  const put = <Key>(map: Map<Key, string>, key: Key, why: string, first: boolean) => void ((first || !map.has(key)) && map.set(key, why));
+  for (const row of rows) {
+    const why =
+      row.status === "pending" ? "발송 대기 중" : !row.today ? null : row.status === "sent" ? "오늘 보냄" : row.status === "failed" && MAYBE_SENT.has(row.error ?? "") ? "갔는지 확인 필요" : null;
+    if (!why) continue;
+    const waiting = row.status === "pending";
+    put(names, row.name, why, waiting);
+    if (row.by_name) put(byName, row.name, why, waiting);
+    if (row.student_id !== null) put(students, row.student_id, why, waiting);
   }
-  return names;
+  return { names, students, byName };
 }
 export const autoOffStudents = () =>
   new Set((db.prepare("SELECT student_id FROM student_auto_off").all() as { student_id: number }[]).map((row) => row.student_id));

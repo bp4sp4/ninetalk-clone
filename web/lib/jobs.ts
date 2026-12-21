@@ -3,9 +3,11 @@ import "server-only";
 // automatic notices (lib/auto/runner.ts), which run without a request.
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { MAX_ATTACHMENTS, MAX_TOTAL_BYTES, attachmentProblem, isImageType } from "./attachments";
+import { attachmentsProblem, isImageType } from "./attachments";
 import { getSendResult } from "./daemon";
 import { DATA_DIR, db, transaction } from "./db";
+import { splitMessages } from "./message";
+import { doubtsNow, studentLinks } from "./students";
 import { LEGACY_INTERVAL_MS, speedRateFor, type SendMode, type SpeedSetting } from "./send-speed";
 
 export type StoredFile = { file_name: string; mime: string; size: number; path: string };
@@ -16,15 +18,6 @@ const safeFileName = (name: string) => name.replace(/[^\w.\-가-힣]+/g, "_").sl
 export function filesOf(formData: FormData): { files: File[]; problem: string | null } {
   const files = formData.getAll("files").filter((file): file is File => file instanceof File && file.size > 0);
   return { files, problem: attachmentsProblem(files) };
-}
-
-export function attachmentsProblem(files: { name: string; type: string; size: number }[]): string | null {
-  if (files.length > MAX_ATTACHMENTS) return `사진·파일은 ${MAX_ATTACHMENTS}개까지 첨부할 수 있습니다.`;
-  for (const file of files) {
-    const problem = attachmentProblem(file as File);
-    if (problem) return problem;
-  }
-  return files.reduce((sum, file) => sum + file.size, 0) > MAX_TOTAL_BYTES ? "첨부한 사진·파일은 합쳐서 25MB까지입니다." : null;
 }
 
 /** Writes uploads under DATA_DIR/uploads/<folder>; the returned paths are relative to DATA_DIR. */
@@ -63,7 +56,8 @@ export function addJobFiles(jobId: number, files: StoredFile[]) {
   for (const file of files) insert.run(jobId, file.file_name, file.mime, file.size, file.path);
 }
 
-export type JobRecipient = { friendId?: number; name: string; senderType?: string; text: string };
+/** text: one message or several (lib/message.ts). byName: `name` is a student's name, not the friend's name in KakaoTalk. */
+export type JobRecipient = { friendId?: number; name: string; senderType?: string; text: string; byName?: boolean; studentId?: number };
 
 /** Call inside transaction(). status "sending": a job the caller sends itself, so it cannot be started from 발송 내역. */
 export function insertJob(job: {
@@ -93,9 +87,9 @@ export function insertJob(job: {
       job.imageFirst ? 1 : 0,
       job.status ?? "queued",
     ) as { id: number };
-  const insert = db.prepare("INSERT INTO send_job_recipients (job_id, friend_id, name, sender_type, text) VALUES (?, ?, ?, ?, ?) RETURNING id");
+  const insert = db.prepare("INSERT INTO send_job_recipients (job_id, friend_id, name, sender_type, text, by_name, student_id) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id");
   const recipientIds = job.recipients.map(
-    (recipient) => (insert.get(id, recipient.friendId ?? null, recipient.name, recipient.senderType ?? "Honorific", recipient.text) as { id: number }).id,
+    (recipient) => (insert.get(id, recipient.friendId ?? null, recipient.name, recipient.senderType ?? "Honorific", recipient.text, recipient.byName ? 1 : 0, recipient.studentId ?? null) as { id: number }).id,
   );
   return { id, recipientIds };
 }
@@ -104,7 +98,11 @@ export function insertJob(job: {
 
 export type SendPayload = {
   job_id: number;
-  recipients: { id: number; name: string; text: string }[];
+  /**
+   * texts: the messages, one after the other. text: the first one, for PC programs that do not know texts.
+   * by_name: the friend may be called "등사복)홍길동 1234" where name is "홍길동"; exactly one such friend gets it.
+   */
+  recipients: { id: number; name: string; text: string; texts: string[]; by_name: boolean }[];
   images: { name: string; mime: string; data_base64: string }[];
   /** Other attachments, sent as KakaoTalk files after the images; only PC programs with "files" in /status take them. */
   files: { name: string; mime: string; data_base64: string }[];
@@ -132,6 +130,31 @@ const SEND_ERRORS = new Set([
   "dry_run",
 ]);
 
+/**
+ * Before they go out: students get it under the KakaoTalk name they have now, which may have been given or corrected
+ * since. One whose name may meanwhile be somebody else's is closed as duplicate_name, and the others go out.
+ */
+function settleNames(userId: number, jobId: number): number {
+  const rows = db.prepare("SELECT id, name, student_id, by_name FROM send_job_recipients WHERE job_id = ? AND status = 'pending' AND (by_name = 1 OR student_id IS NOT NULL)").all(jobId) as { id: number; name: string; student_id: number | null; by_name: number }[];
+  if (rows.length === 0) return 0;
+  let closed = 0;
+  const links = studentLinks();
+  const doubt = doubtsNow(userId);
+  const others = db.prepare("SELECT 1 FROM send_job_recipients WHERE job_id = ? AND name = ? AND id != ?");
+  transaction(() => {
+    for (const { id, name, student_id, by_name } of rows) {
+      const linked = links.get(student_id ?? 0);
+      if (!by_name && (!linked || linked === name)) continue;
+      if (linked ? others.get(jobId, linked, id) : doubt({ id: student_id ?? 0, name })) {
+        db.prepare("UPDATE send_job_recipients SET status = 'failed', error = 'duplicate_name' WHERE id = ?").run(id);
+        closed++;
+      } else if (linked) db.prepare("UPDATE send_job_recipients SET name = ?, by_name = 0 WHERE id = ?").run(linked, id);
+    }
+    db.prepare("UPDATE send_jobs SET status = 'done' WHERE id = ? AND NOT EXISTS (SELECT 1 FROM send_job_recipients WHERE job_id = send_jobs.id AND status = 'pending')").run(jobId);
+  });
+  return closed;
+}
+
 /** Loads the not-yet-sent part of a job for the PC program and marks the job as sending. */
 export async function loadSendPayload(userId: number, jobId: number): Promise<{ ok: true; payload: SendPayload } | { ok: false; error: string }> {
   const job = db
@@ -152,10 +175,11 @@ export async function loadSendPayload(userId: number, jobId: number): Promise<{ 
   if (!job) return { ok: false, error: "발송 요청을 찾을 수 없습니다." };
   if (job.status !== "queued" && job.status !== "sending") return { ok: false, error: "대기 중인 요청만 보낼 수 있습니다." };
 
+  const closed = settleNames(userId, jobId);
   const recipients = db
-    .prepare("SELECT id, name, text FROM send_job_recipients WHERE job_id = ? AND status = 'pending' ORDER BY id")
-    .all(jobId) as SendPayload["recipients"];
-  if (recipients.length === 0) return { ok: false, error: "보낼 사람이 남아 있지 않습니다." };
+    .prepare("SELECT id, name, text, by_name FROM send_job_recipients WHERE job_id = ? AND status = 'pending' ORDER BY id")
+    .all(jobId) as { id: number; name: string; text: string; by_name: number }[];
+  if (recipients.length === 0) return { ok: false, error: closed > 0 ? "이름이 같은 사람이 또 있어 보내지 않았습니다. 학생 화면에서 카톡 이름을 넣은 뒤 다시 보내 주세요." : "보낼 사람이 남아 있지 않습니다." };
 
   const files = db.prepare("SELECT file_name, mime, path FROM send_job_files WHERE job_id = ? ORDER BY id").all(jobId) as {
     file_name: string;
@@ -177,7 +201,10 @@ export async function loadSendPayload(userId: number, jobId: number): Promise<{ 
     ok: true,
     payload: {
       job_id: jobId,
-      recipients: recipients.map((row) => ({ id: row.id, name: row.name, text: row.text })),
+      recipients: recipients.map((row) => {
+        const texts = splitMessages(row.text);
+        return { id: row.id, name: row.name, text: texts[0] ?? "", texts, by_name: row.by_name === 1 };
+      }),
       images: attachments.filter((file) => isImageType(file.mime)),
       files: attachments.filter((file) => !isImageType(file.mime)),
       image_first: job.image_first === 1,

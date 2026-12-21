@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 // NINETALK_MAC_PORT is only for testing next to another daemon; the dashboard always calls 47301.
 const PORT = Number(process.env.NINETALK_MAC_PORT) || 47301;
-const VERSION = "0.1.12-mac";
+const VERSION = "0.1.13-mac";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BIN = process.env.KAKAO_MAC_BIN || path.join(HERE, "build", "kakao-mac");
 const DRY_RUN = process.env.NINETALK_MAC_DRY_RUN === "1";
@@ -23,13 +23,12 @@ const DRY_RUN = process.env.NINETALK_MAC_DRY_RUN === "1";
 const VERSION_LABEL = DRY_RUN ? `${VERSION} (dry-run: 실제로 안 보냄)` : VERSION;
 // This many failures in a row with the same cause mean something is wrong with KakaoTalk itself: stop the job.
 const MAX_SAME_FAILURES = 3;
-// Images per job and their size, like the dashboard's own limits (5 images, 5MB each) with some room.
-const MAX_IMAGES = 5;
+// Any number of images and files; the dashboard limits what they are together (100MB).
+const MAX_TEXTS = 20;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const IMAGE_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/heic": "heic" };
-// Files (PDF, 한글, 엑셀, zip ...): images and files together at most 5, each file up to 20MB (DAEMON_API.md).
-const MAX_ATTACHMENTS = 5;
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
+// Files (PDF, 한글, 엑셀, zip ...), each up to 50MB (DAEMON_API.md).
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
 // Programs and scripts are never sent (the dashboard and the Windows daemon refuse them too).
 const BLOCKED_EXT = new Set([".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".dll", ".lnk", ".app", ".pkg", ".dmg", ".sh", ".command"]); // = web/lib/attachments.ts
 // The last send job survives a restart, so the dashboard can still record who already got the message.
@@ -285,7 +284,6 @@ function removeLeftoverImages() {
  */
 function writeImages(images) {
   if (!Array.isArray(images) || images.length === 0) return { dir: null, paths: [] };
-  if (images.length > MAX_IMAGES) throw new BadRequest(`at most ${MAX_IMAGES} images`);
   const decoded = images.map((image, i) => {
     const ext = IMAGE_EXT[String(image?.mime ?? "").toLowerCase()];
     if (!ext) throw new BadRequest("unsupported image type");
@@ -323,7 +321,6 @@ function safeFileName(raw) {
  */
 function writeFiles(files) {
   if (!Array.isArray(files) || files.length === 0) return { dir: null, paths: [] };
-  if (files.length > MAX_ATTACHMENTS) throw new BadRequest(`at most ${MAX_ATTACHMENTS} attachments`);
   const decoded = files.map((file) => {
     const name = safeFileName(file?.name);
     if (!name) throw new BadRequest("file name not allowed");
@@ -350,6 +347,9 @@ function writeFiles(files) {
   }
 }
 
+/** "texts" (one message each), or the one "text" of an older dashboard. Empty ones are left out. */
+const textsOf = (recipient) => (Array.isArray(recipient?.texts) ? recipient.texts : [recipient?.text]).map((text) => String(text ?? "")).filter((text) => text.trim());
+
 async function runSend({ job_id, recipients, speed_rate, interval_ms, send_mode, imageFiles, attachedFiles, image_first }) {
   busy = "SendMessage";
   job = { job_id: job_id ?? null, state: "running", results: [], stopRequested: false, wake: null };
@@ -361,7 +361,7 @@ async function runSend({ job_id, recipients, speed_rate, interval_ms, send_mode,
   // Above kakao-mac's own worst case (open the chat ~20 s, each image up to ~65 s with a 45 s upload wait, each
   // file up to ~110 s with a 90 s upload wait, closing up to ~40 s), so a slow upload is not cut off and then
   // wrongly recorded.
-  const perRecipientTimeout = 120000 + imagePaths.length * 75000 + filePaths.length * 120000;
+  const perRecipientTimeout = 120000 + Math.max(...recipients.map((recipient) => textsOf(recipient).length)) * 15000 + imagePaths.length * 75000 + filePaths.length * 120000;
   const intervalMs = intervalFor(interval_ms, speed_rate);
   const attached = [imagePaths.length ? `이미지 ${imagePaths.length}장` : "", filePaths.length ? `파일 ${filePaths.length}개` : ""].filter(Boolean).join(", ");
   log(`발송 시작: ${recipients.length}명, ${intervalMs}ms 간격${attached ? `, ${attached}${image_first ? " 먼저" : ""}` : ""}${DRY_RUN ? " (dry-run, 실제로 보내지 않음)" : ""}`);
@@ -375,7 +375,9 @@ async function runSend({ job_id, recipients, speed_rate, interval_ms, send_mode,
         finalState = "stopped";
         break;
       }
-      const args = ["send", String(recipient.name).trim(), String(recipient.text ?? "")];
+      const texts = textsOf(recipient);
+      const args = ["send", String(recipient.name).trim(), texts[0] ?? ""];
+      for (const text of texts.slice(1)) args.push("--text", text);
       for (const file of imagePaths) args.push("--image", file);
       for (const file of filePaths) args.push("--file", file);
       if ((imagePaths.length || filePaths.length) && image_first) args.push("--image-first");
@@ -459,13 +461,13 @@ function send(res, origin, code, body) {
 class BadRequest extends Error {}
 
 async function readJson(req) {
-  // 5 images of 5 MB are ~35 MB as base64. Chunks are joined as bytes and decoded once, so a Korean character
+  // The dashboard takes 100 MB of attachments, ~134 MB as base64. Chunks are joined as bytes and decoded once, so a Korean character
   // split across two chunks is not garbled.
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 64 * 1024 * 1024) throw new BadRequest("body too large");
+    if (size > 160 * 1024 * 1024) throw new BadRequest("body too large");
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString("utf8");
@@ -507,6 +509,7 @@ const server = createServer(async (req, res) => {
         version: VERSION_LABEL,
         images: true, // this PC program can send images
         files: true, // and other files (PDF, 한글, 엑셀 ...)
+        multi: true, // several texts, any number of attachments; "by_name" is looked up as an exact name here
         // Separate from status (which stays "SendMessage" while a last recipient finishes), so a newly started
         // desktop app can wait for this process to exit instead of adopting it.
         shutting_down: shuttingDown || undefined,
@@ -549,8 +552,8 @@ const server = createServer(async (req, res) => {
       }
       const imageCount = Array.isArray(body.images) ? body.images.length : 0;
       const fileCount = Array.isArray(body.files) ? body.files.length : 0;
-      if (imageCount + fileCount > MAX_ATTACHMENTS) return send(res, origin, 400, { ok: false, error: `at most ${MAX_ATTACHMENTS} attachments` });
-      if (recipients.some((r) => !String(r?.text ?? "").trim()) && imageCount + fileCount === 0) {
+      if (recipients.some((r) => textsOf(r).length > MAX_TEXTS)) return send(res, origin, 400, { ok: false, error: "too many texts" });
+      if (recipients.some((r) => textsOf(r).length === 0) && imageCount + fileCount === 0) {
         return send(res, origin, 400, { ok: false, error: "text or images required" });
       }
       if (shuttingDown) return send(res, origin, 409, { ok: false, status: "ShuttingDown" });

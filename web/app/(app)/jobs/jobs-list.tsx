@@ -21,6 +21,7 @@ import {
   type DaemonStatus,
   type SendRunState,
 } from "@/lib/daemon";
+import { takeReviewed } from "@/lib/pick";
 import { JobDetail } from "./job-detail";
 
 const STATUS: Record<JobSummary["status"], { label: string; className: string }> = {
@@ -39,8 +40,8 @@ const RUN_END: Record<Exclude<SendRunState, "running">, string> = {
 
 type ActiveRun = { jobId: number; handled: number; total: number };
 
-type Support = { images: boolean; files: boolean };
-const supportOf = (status: DaemonStatus): Support => ({ images: status.images === true, files: status.files === true });
+type Support = { images: boolean; files: boolean; multi: boolean };
+const supportOf = (status: DaemonStatus): Support => ({ images: status.images === true, files: status.files === true, multi: status.multi === true });
 
 /** "사진 2장", "파일 1개", "사진 1장·파일 1개". */
 function attachmentLabel(job: JobSummary) {
@@ -56,8 +57,9 @@ function accountNote(status: DaemonStatus | null) {
   return "";
 }
 
-/** Why this PC program cannot send the job's attachments, or null. */
+/** Why this PC program cannot send the job, or null. */
 function unsupportedReason(job: JobSummary, support: Support) {
+  if (job.multi && !support.multi) return "이 PC 프로그램은 메시지 여러 개, 사진·파일 6개 이상, 카톡 이름 없는 학생에게는 보낼 수 없습니다. 앱을 새 버전으로 업데이트해 주세요.";
   if (job.documentCount > 0 && !support.files) return "이 PC 프로그램은 파일을 보낼 수 없습니다. PC 프로그램(한평생톡)을 최신 버전으로 업데이트해 주세요.";
   if (job.fileCount > job.documentCount && !support.images) return "이 PC 프로그램은 사진을 보낼 수 없습니다. 앱을 새 버전으로 업데이트해 주세요.";
   return null;
@@ -197,20 +199,21 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
     // program would refuse should not ask "send?" first.
     const daemon = await getDaemonStatus().catch(() => null);
     // null: the PC program did not answer — that says nothing about attachments, so the button stays usable.
-    if (daemon === null || job.fileCount > 0) setSupport(daemon && supportOf(daemon));
+    if (daemon === null || job.fileCount > 0 || job.multi) setSupport(daemon && supportOf(daemon));
     if (daemon === null) {
       setNotice({ tone: "error", text: "PC 프로그램이 켜져 있지 않습니다. PC 프로그램을 실행한 뒤 다시 눌러 주세요." });
       return;
     }
     if (notReady(daemon.status)) return;
-    if (job.fileCount > 0) {
-      const refusal = unsupportedReason(job, supportOf(daemon));
-      if (refusal) {
-        setNotice({ tone: "error", text: refusal });
-        return;
-      }
+    const refusal = unsupportedReason(job, supportOf(daemon));
+    if (refusal) {
+      setNotice({ tone: "error", text: refusal });
+      return;
     }
+    // Looked over person by person just now. Which account it goes out from is not said there: then it is asked here.
+    const reviewed = takeReviewed(job.id) && accountNote(daemon) === "";
     if (
+      !reviewed &&
       !(await ask({
         title: `${remaining}명에게 카톡을 보낼까요?`,
         body:

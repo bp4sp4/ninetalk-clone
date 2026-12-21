@@ -1,7 +1,7 @@
 namespace NineTalkDaemon;
 
 /// <summary>
-/// Sends one message (text and/or images) to one friend through the PC KakaoTalk window.
+/// Sends to one friend (texts, each a message of its own, and/or images and files) through the PC KakaoTalk window.
 ///
 /// Steps (all Win32 messages, no global keyboard/mouse input):
 /// 1. Put the name into the friend tab's search box (WM_SETTEXT) and count the result rows on a capture.
@@ -28,13 +28,15 @@ namespace NineTalkDaemon;
 /// </summary>
 static class KakaoSender
 {
+    /// <summary>Between a text and what follows it, so they arrive in order.</summary>
+    internal const int TextPauseMs = 500;
     const int SearchCloseX = 295, SearchCloseY = 73; // "X" beside the friend search box, ContactListView coords
 
     /// <summary>
     /// Returns null when everything went out (or, in dry-run, would have), otherwise an error code. Once a
     /// part has gone out a later failure is "partial_sent", so the dashboard does not send it all again.
     /// </summary>
-    public static async Task<string?> SendOneAsync(KakaoWindow kakao, string name, string text, IReadOnlyList<byte[]> images,
+    public static async Task<string?> SendOneAsync(KakaoWindow kakao, string name, bool byName, IReadOnlyList<string> texts, IReadOnlyList<byte[]> images,
         IReadOnlyList<string> filePaths, bool imageFirst, bool dryRun, SendSession job, CancellationToken ct)
     {
         var log = job.Log;
@@ -71,6 +73,7 @@ static class KakaoSender
             // Rows are counted by their pictures; a picture that is nearly white is not seen. Then the names are read:
             // lines that are this very name count. A line one letter off may be a second friend of the name, misread:
             // it counts, too, so two such friends end as duplicate_name, never as one.
+            bool byPicture = rows > 0;
             if (rows == 0)
             {
                 try
@@ -81,7 +84,13 @@ static class KakaoSender
                     // A line one letter off, or one not read at all, may be a second friend of the name: it counts too.
                     int Rows(string how, IReadOnlyList<IReadOnlyList<string>> lines)
                     {
-                        int named = lines.Count(read => read.Any(text => KakaoNames.Same(text, name)));
+                        int named = lines.Count(read => read.Any(text => KakaoNames.Fits(text, name, byName)));
+                        // By a student's name: any other line may be a friend of that name, too, and Enter opens the first.
+                        if (byName)
+                        {
+                            log($"  검색 결과에 사진이 보이지 않아 글자로 읽음({how}): 줄 {lines.Count}개, 학생 이름이 맞는 줄 {named}개");
+                            return named > 0 ? lines.Count : 0;
+                        }
                         int near = lines.Count(read => !read.Any(text => KakaoNames.Same(text, name)) && read.Any(text => OneLetterOff(text, name)));
                         int unread = lines.Count(read => read.Count == 0);
                         log($"  검색 결과에 사진이 보이지 않아 글자로 읽음({how}): 줄 {lines.Count}개, 이름과 같은 줄 {named}개, 한 글자만 다른 줄 {near}개, 못 읽은 줄 {unread}개");
@@ -107,12 +116,30 @@ static class KakaoSender
                 await Task.Delay(500, ct);
                 rows = Math.Max(rows, await CountSearchRowsAsync(kakao, s, ct));
             }
+            // Counted by pictures, one friend may be two (a nearly white picture is not seen), and by a student's name
+            // the title of either would pass: only one line of text is one friend. Not to be read: not sent.
+            if (byName && rows == 1 && byPicture)
+            {
+                int lines = 0;
+                try
+                {
+                    using var list = Capture.Child(kakao.Main, kakao.FriendSearchList);
+                    var dark = list is null ? null : FriendListReader.ReadNameLines(list, s);
+                    lines = dark?.Count ?? 0;
+                    // No dark line at all: KakaoTalk drew the whole name in its search colour, so it is just the name.
+                    if (list is not null && dark is { Count: 0 })
+                        lines = (await Ocr.RecognizeAsync(list, 2f)).Count(line => KakaoNames.Fits(line.Text, name, byName) || OneLetterOff(line.Text, name));
+                }
+                catch (Exception ex) { log("  이름 줄을 세지 못함: " + ex.GetType().Name); }
+                log($"  학생 이름으로 찾음: 이름 줄 {lines}개");
+                if (lines != 1) return "duplicate_name";
+            }
             log($"  검색 결과 {rows}명");
             if (rows == 0) return "not_found";
             if (rows > 1) return "duplicate_name";
 
             // 2. Open the chat with the single result.
-            var (chat, openedByUs) = await OpenChatAsync(kakao, name, s, log, ct);
+            var (chat, openedByUs) = await OpenChatAsync(kakao, name, byName, s, log, ct);
             await job.User.GiveBackAsync(chat);
             if (chat == IntPtr.Zero) return "send_failed";
 
@@ -124,7 +151,7 @@ static class KakaoSender
                 var title = kakao.Title(chat);
                 log($"  채팅창 0x{chat:X} {Native.ClassName(chat)} (새로 열림: {openedByUs}), 자식: "
                     + string.Join(", ", Native.ChildWindows(chat).Select(h => Native.ClassName(h)).Distinct()));
-                if (!KakaoNames.Same(title, name))
+                if (!KakaoNames.Fits(title, name, byName))
                 {
                     log($"  채팅방 제목이 이름과 다름 (제목 {title.Length}자, 이름 {name.Length}자)");
                     // It may be a chat the user opened meanwhile: not closed on what they are writing.
@@ -176,15 +203,23 @@ static class KakaoSender
                     else Native.ClearText(input);
                 }
 
-                int sentSteps = 0;
+                int sentSteps = 0, pause = 0; // pause: before the next step
+                bool textSent = false; // the box may still report the last text from then on
                 string Failed(string detail)
                 {
                     log("  실패: " + detail);
                     return sentSteps > 0 ? "partial_sent" : "send_failed";
                 }
 
-                async Task<string?> TextStep()
+                async Task<string?> TextStep(string text)
                 {
+                    // Since the last step (a long upload, say) somebody may have started to write here: theirs is not written over.
+                    if (sentSteps > 0 && SendButtonLit(chat) != false)
+                    {
+                        keepOpen = true;
+                        log("  다음 메시지를 넣기 전에 입력창에 다른 글이 있어(또는 볼 수 없어) 멈춤");
+                        return "partial_sent";
+                    }
                     // Text into the input, then the yellow "전송" button. From here on no wait can be cancelled,
                     // so the box is always sent, put back or cleared, never left holding our text.
                     Native.ReplaceText(input, text);
@@ -197,7 +232,7 @@ static class KakaoSender
                     log($"  입력창 확인: {held} (문구 {text.Length}자, 입력창 {Native.TextLength(input)}자)");
                     // Other: the draft replaced our text. Only in a chat just opened, where drafts arrive late; in one
                     // that was open before, the box may still report what was sent last.
-                    if (held == InputText.Held.OursAndMore || (held == InputText.Held.Other && openedByUs))
+                    if (held == InputText.Held.OursAndMore || (held == InputText.Held.Other && openedByUs && !textSent))
                     {
                         keepOpen = true;
                         log("  쓰던 글이 들어 있어 보내지 못함 (입력창을 그대로 두고 채팅창을 열어 둠)");
@@ -234,7 +269,14 @@ static class KakaoSender
                     {
                         await Task.Delay(200, CancellationToken.None); // never abandon a send half-way
                         lit = SendButtonLit(chat);
-                        if (lit == false) { sentSteps++; return null; }
+                        if (lit == false)
+                        {
+                            sentSteps++;
+                            textSent = true;
+                            unconfirmed = null; // what the box reported was sent long ago, not a draft
+                            pause = TextPauseMs;
+                            return null;
+                        }
                         // Minimized by the user: nothing can be seen until it is back.
                         if (lit is null && Native.IsIconic(chat))
                         {
@@ -263,9 +305,9 @@ static class KakaoSender
 
                 // Images first (each pasted on its own), then files (each through KakaoTalk's file window).
                 var pastes = images.Select(ImagePaste).Concat(filePaths.Select(FileItem)).ToList();
-                int pause = 0; // before the next step
                 var steps = new List<Func<Task<string?>>>();
-                if (!imageFirst && text.Length > 0) steps.Add(TextStep);
+                var textSteps = texts.Select(text => (Func<Task<string?>>)(() => TextStep(text)));
+                if (!imageFirst) steps.AddRange(textSteps);
                 for (int n = 0; n < pastes.Count; n++)
                 {
                     var item = pastes[n];
@@ -295,7 +337,7 @@ static class KakaoSender
                         return null;
                     });
                 }
-                if (imageFirst && text.Length > 0) steps.Add(TextStep);
+                if (imageFirst) steps.AddRange(textSteps);
                 try
                 {
                     foreach (var step in steps)
@@ -371,7 +413,7 @@ static class KakaoSender
     /// - 10 s: given up. It was 3 s with a single Enter, too short for a busy PC, and left no trace in the log.
     /// Which window is taken: <see cref="ChatPick"/>.
     /// </summary>
-    static async Task<(IntPtr chat, bool openedByUs)> OpenChatAsync(KakaoWindow kakao, string name, double s, Action<string> log, CancellationToken ct)
+    static async Task<(IntPtr chat, bool openedByUs)> OpenChatAsync(KakaoWindow kakao, string name, bool byName, double s, Action<string> log, CancellationToken ct)
     {
         // KakaoTalk's visible windows, front to back (its main window included).
         List<IntPtr> Stack() => Native.TopLevelWindows(kakao.ProcessId).Where(Native.IsWindowVisible).ToList();
@@ -408,7 +450,7 @@ static class KakaoSender
             await Task.Delay(100, ct);
             int elapsed = (int)clock.ElapsedMilliseconds;
             var windows = Look();
-            if (ChatPick.Choose(windows, name, elapsed) is { } found)
+            if (ChatPick.Choose(windows, name, elapsed, byName) is { } found)
             {
                 if (!found.IsNew) log($"  이미 열려 있던 채팅창을 씀 ({elapsed / 1000.0:F1}초, {string.Join(", ", tried)})");
                 else if (elapsed >= SecondEnterMs) log($"  채팅창이 {elapsed / 1000.0:F1}초 만에 열림 ({string.Join(", ", tried)})");
@@ -424,7 +466,7 @@ static class KakaoSender
                     var r = Native.WindowRect(h);
                     return $"{Native.RawClassName(h)} 제목 {Native.WindowText(h).Length}자 {r.Width}x{r.Height} 입력창 {(MessageInput(h) != IntPtr.Zero ? "있음" : "없음")}";
                 });
-                var sameTitle = windows.Where(w => !w.IsNew && KakaoNames.Same(w.Title, name)).ToList();
+                var sameTitle = windows.Where(w => !w.IsNew && KakaoNames.Fits(w.Title, name, byName)).ToList();
                 log($"  채팅창을 열지 못함 ({elapsed / 1000.0:F0}초, {string.Join(", ", tried)}): 열려 있던 창 {before.Count}개"
                     + (sameTitle.Count > 1 ? $", 같은 제목의 채팅창이 이미 {sameTitle.Count}개 열려 있어 고를 수 없음"
                         : sameTitle.Count == 1 ? ", 같은 제목의 채팅창이 이미 열려 있지만 카카오톡이 앞으로 가져오지 않아 쓰지 않음" : "")

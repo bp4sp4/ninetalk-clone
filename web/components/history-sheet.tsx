@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { historyOf, type Sent } from "@/lib/actions";
 import { certainlyNot, SEND_ERROR_LABELS } from "@/lib/daemon";
+import { splitMessages } from "@/lib/message";
 
 // SQLite datetime('now') is UTC without a zone suffix.
 export const formatTime = (value: string) => new Date(`${value.replace(" ", "T")}Z`).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" });
@@ -13,8 +14,18 @@ export const sentLabel = (row: { status: keyof typeof LABEL; error: string | nul
 export const SENT_STYLE = { pending: "bg-warn-soft text-warn", sent: "bg-ok-soft text-ok", failed: "bg-danger-soft text-danger" } as const;
 export const reasonOf = (error: string | null) => (error ? (SEND_ERROR_LABELS[error] ?? error) : "");
 
-/** What was sent to one KakaoTalk friend from this app. */
-export function HistorySheet({ name, onClose }: { name: string; onClose: () => void }) {
+/** A text as it went out: each message in a bubble of its own. */
+export function Messages({ text, className }: { text: string; className: string }) {
+  const messages = splitMessages(text);
+  return (messages.length > 0 ? messages : ["(문구 없음)"]).map((message, index) => (
+    <p key={index} className={`text-[15px] leading-relaxed break-words whitespace-pre-wrap ${className}`}>
+      {message}
+    </p>
+  ));
+}
+
+/** What was sent to one KakaoTalk friend (or one student) from this app. */
+export function HistorySheet({ name, studentId, onClose }: { name: string; studentId?: number; onClose: () => void }) {
   const [rows, setRows] = useState<Sent[] | "failed" | null>(null);
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -25,14 +36,14 @@ export function HistorySheet({ name, onClose }: { name: string; onClose: () => v
   }, []);
   useEffect(() => {
     let gone = false;
-    historyOf(name).then(
+    historyOf(name, studentId).then(
       (found) => !gone && setRows(found),
       () => !gone && setRows("failed"),
     );
     return () => {
       gone = true;
     };
-  }, [name]);
+  }, [name, studentId]);
   return (
     <dialog
       ref={ref}
@@ -56,7 +67,7 @@ export function HistorySheet({ name, onClose }: { name: string; onClose: () => v
                 {row.files > 0 && ` · 첨부 ${row.files}개`}
               </p>
               {row.error && <p className="mt-1 text-sm text-danger">{reasonOf(row.error)}</p>}
-              <p className="mt-1.5 text-[15px] leading-relaxed break-words whitespace-pre-wrap">{row.text || "(문구 없음)"}</p>
+              <Messages text={row.text} className="mt-1.5 rounded-xl bg-surface px-3 py-2" />
             </li>
           ))}
         {!Array.isArray(rows) && <li className="py-8 text-center text-[15px] text-muted">{rows === null ? "불러오는 중…" : "불러오지 못했습니다. 닫고 다시 눌러 주세요."}</li>}

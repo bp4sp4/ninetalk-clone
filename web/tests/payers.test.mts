@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { callName, findPayer, friendsOfStudents, oddName } from "../lib/payers.ts";
+import { callName, findPayer, friendsOfStudents, isCalled, nameDoubts, oddName } from "../lib/payers.ts";
 import { parseSnapshot } from "../lib/sd/types.ts";
 
 const payers = [
@@ -111,4 +111,23 @@ test("what a friend is called in a text", () => {
   ]) assert.equal(callName(kakaoName), name, kakaoName);
   for (const name of ["홍길동", "홍길동 어머니", "홍길동 팀장", "홍길동 어머", "남궁길동"]) assert.equal(oddName(name), false, name);
   for (const name of ["김씨", "홍길동 고졸", "홍길동 고졸 당근", "Kim Lee", "1234", "홍"]) assert.equal(oddName(name), true, name);
+});
+
+test("a student without a KakaoTalk name is looked up by name, like KakaoNames.Called in the PC program", () => {
+  for (const friend of ["홍길동", "등사복)홍길동 1234 고졸", "[사복] 홍길동", "홍길동 1234 (소개)김철수", "홍길동1234", "2026 홍길동", "등사복) 홍길동", "홍길동".normalize("NFD"), "홍길동 1234 대형면허", "홍길동 1234 올케어반", "홍길동 1234, 고졸"]) assert.equal(isCalled(friend, "홍길동"), true, friend);
+  for (const friend of ["홍길동 어머니", "등사복)홍길동 어머니 1234", "김철수 5555 (소개)홍길동", "홍길동이", "남홍길동", "김철수 홍길동", "홍길순", "", "홍길동(어머니)", "홍길동 (엄마) 1234", "홍길동 1234 어머니", "홍길동-어머니", "[엄마]홍길동", "홍길동 와이프", "홍길동 1234 배우자", "홍길동 할머니", "홍길동, 김철수", "홍길동 1234 형", "홍길동 모친", "홍길동 1234 부친", "홍길동 신랑", "홍길동 1234 여동생", "홍길동 1234 큰딸", "홍길동 1234 친형"]) assert.equal(isCalled(friend, "홍길동"), false, friend);
+  assert.equal(isCalled("아무나", ""), false);
+});
+
+test("a student is not looked up by name when the friend may be somebody else", () => {
+  const [a, b] = [{ id: 1, name: "홍길동" }, { id: 7, name: "홍길동" }];
+  const lee = { id: 2, name: "이예시" };
+  const paid = [{ id: 1, name: "홍길동", last4: "1234" }, { id: 2, name: "이예시", last4: "2222" }];
+  assert.equal(nameDoubts([a, lee], new Map(), ["홍길동 1234"], paid)(a), null);
+  assert.equal(nameDoubts([a, lee], new Map(), [], paid)(a), null);
+  assert.match(nameDoubts([a, b, lee], new Map(), ["홍길동 5678"], paid)(a)!, /또 있어/); // the other one need not be picked
+  assert.match(nameDoubts([a], new Map(), [], [...paid, { id: 9, name: "홍길동", last4: "" }])(a)!, /또 있어/);
+  assert.match(nameDoubts([a, lee], new Map([[2, "등사복)홍길동 1234"]]), [], paid)(a)!, /연결되어/);
+  assert.match(nameDoubts([a, lee], new Map(), ["등사복)홍길동 5678"], paid)(a)!, /뒷자리/);
+  assert.equal(nameDoubts([a, lee], new Map([[2, "이예시 2222"]]), ["홍길동 어머니 5678"], paid)(a), null);
 });

@@ -108,6 +108,10 @@ body {
   dialog.sheet {
     @apply m-auto w-[min(26rem,calc(100vw-2rem))] rounded-3xl bg-surface p-6 text-foreground;
   }
+  /* A screen of its own, e.g. looking everything over before it is sent. */
+  dialog.sheet-wide {
+    @apply h-[calc(100dvh-2rem)] max-h-none w-[min(52rem,calc(100vw-2rem))];
+  }
   dialog.sheet::backdrop {
     background: rgb(0 0 0 / 0.4);
   }

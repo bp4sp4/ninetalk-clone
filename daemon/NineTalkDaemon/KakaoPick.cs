@@ -23,6 +23,38 @@ static class KakaoNames
     public static bool Same(string title, string name) =>
         string.Concat(title.Where(c => !char.IsWhiteSpace(c))) == string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
 
+    static readonly Regex Label = new(@"^[^)\]）】\s0-9]*[)\]）】]\s*", RegexOptions.Compiled);
+    static readonly Regex Relative = new(@"^\s*(어머니|아버지|어머|아버|부모|엄마|아빠|남편|아내|보호자|학부모|이모|삼촌|언니|오빠|누나|형|동생|딸|아들|친구|소개|지인)", RegexOptions.Compiled);
+
+    /// <summary>Said anywhere else, it is somebody of the family: "홍길동(어머니)", "홍길동 1234 와이프", "[엄마]홍길동".</summary>
+    static readonly Regex Family = new(@"어머니|어머님|아버지|아버님|엄마|아빠|부모|남편|와이프|배우자|보호자|할머니|할아버지|모친|부친|동생|삼촌|언니|오빠|누나|아들|시누이|(?<!\p{L})(아내|신랑|신부|이모|고모|며느리|사위|장모|장인|처남|처제|형부|형수|매형|조카|가족|자녀|친?형님?(?!\p{L}))|딸님?(?!\p{L})", RegexOptions.Compiled);
+    /// <summary>Names in a row are a group chat: "홍길동, 김철수".</summary>
+    static readonly Regex MoreNames = new(@"^\s*[,，&]\s*\p{L}", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Whether a friend is called this: "등사복)홍길동 1234 고졸" is 홍길동; "홍길동 어머니" and "김철수 5555 (소개)홍길동" are not.
+    /// The same rule as isCalled in web/lib/payers.ts, which shows the friends a student may be.
+    /// </summary>
+    public static bool Called(string title, string name)
+    {
+        string text, wanted;
+        try { (text, wanted) = (title.Normalize().ToLowerInvariant().Trim(), name.Normalize().ToLowerInvariant().Trim()); }
+        catch (ArgumentException) { return false; } // half an emoji
+        if (wanted.Length == 0) return false;
+        int label = Label.Match(text).Length;
+        for (int at = text.IndexOf(wanted, StringComparison.Ordinal); at >= 0; at = text.IndexOf(wanted, at + 1, StringComparison.Ordinal))
+        {
+            var (before, after) = (text[..at], text[(at + wanted.Length)..]);
+            if (before.Length > 0 && char.IsLetter(before[^1]) || after.Length > 0 && char.IsLetter(after[0]) || Relative.IsMatch(after)) continue;
+            if (Family.IsMatch(before) || Family.IsMatch(after) || MoreNames.IsMatch(after)) continue;
+            if (!before.Any(char.IsLetter) || at == label) return true;
+        }
+        return false;
+    }
+
+    /// <param name="byName">The name is the student's own, not the friend's name in KakaoTalk.</param>
+    public static bool Fits(string title, string name, bool byName) => byName ? Called(title, name) : Same(title, name);
+
     /// <summary>The class name the program itself chose, without Sandboxie's prefix.</summary>
     public static string BaseClass(string className) =>
         Renamed.Match(className) is { Success: true } match ? match.Groups["name"].Value : className;
@@ -89,19 +121,19 @@ static class ChatPick
     ///    after we asked, at the end when it is in front. Never when two have that title, when it stayed behind,
     ///    or while any other window is new or was brought forward instead.
     /// </summary>
-    public static Seen? Choose(IReadOnlyList<Seen> windows, string name, int elapsedMs)
+    public static Seen? Choose(IReadOnlyList<Seen> windows, string name, int elapsedMs, bool byName = false)
     {
         foreach (var w in windows)
-            if (w.IsNew && w.HasInput && KakaoNames.Same(w.Title, name)) return w;
+            if (w.IsNew && w.HasInput && KakaoNames.Fits(w.Title, name, byName)) return w;
         if (elapsedMs < SettleMs) return null;
         foreach (var w in windows)
-            if (w.IsNew && KakaoNames.Same(w.Title, name)) return w;
+            if (w.IsNew && KakaoNames.Fits(w.Title, name, byName)) return w;
         bool last = elapsedMs >= GiveUpMs;
         foreach (var w in windows)
             if (w.IsNew && w.HasInput) return last ? w : null;
         // Something else opened, or another chat was brought forward: that was KakaoTalk's answer, not this one.
-        if (windows.Any(w => w.IsNew || (w.InFront && !w.WasInFront && !KakaoNames.Same(w.Title, name)))) return null;
-        var open = windows.Where(w => !w.IsNew && w.HasInput && KakaoNames.Same(w.Title, name)).ToList();
+        if (windows.Any(w => w.IsNew || (w.InFront && !w.WasInFront && !KakaoNames.Fits(w.Title, name, byName)))) return null;
+        var open = windows.Where(w => !w.IsNew && w.HasInput && KakaoNames.Fits(w.Title, name, byName)).ToList();
         // One that was in front all along shows nothing but its title: then the spaces must agree, too.
         return open.Count == 1 && open[0].InFront && (!open[0].WasInFront || last && open[0].Title == name) ? open[0] : null;
     }

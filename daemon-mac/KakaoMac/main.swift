@@ -3,7 +3,7 @@
 //
 //   kakao-mac status                         → {"status": "Ready" | "NotRunning" | "LoggedOut" | "NoAccessibility" | "MultipleKakao"}
 //   kakao-mac friends                        → {"friends": [...names], "kakao_friend_count": 428}
-//   kakao-mac send <name> <text> [--image <path>]... [--file <path>]... [--image-first] [--send]
+//   kakao-mac send <name> <text> [--text <another message>]... [--image <path>]... [--file <path>]... [--image-first] [--send]
 //                                            → {"result": "sent" | "dry_run_ok" | "failed", "error": "...", "detail": "..."}
 //
 // Without --send, `send` is a dry run: it opens the chat, puts the text in the input box and checks that the
@@ -320,12 +320,12 @@ func friendListFocusProblem(_ kakao: Kakao, _ main: AXUIElement, _ outline: AXUI
     return "element"
 }
 
-func send(name rawName: String, text rawText: String, images: [String], files: [String], imageFirst: Bool, really: Bool) -> Never {
+func send(name rawName: String, texts rawTexts: [String], images: [String], files: [String], imageFirst: Bool, really: Bool) -> Never {
     let name = norm(rawName)
     // A text of only spaces is no text (the dashboard checks the same with trim).
-    let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : rawText
+    let texts = rawTexts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     if name.isEmpty { fail("not_found", "empty_name") }
-    if text.isEmpty && images.isEmpty && files.isEmpty { fail("send_failed", "empty_text") }
+    if texts.isEmpty && images.isEmpty && files.isEmpty { fail("send_failed", "empty_text") }
     let loaded = images.map { NSImage(contentsOfFile: $0) }
     if loaded.contains(where: { $0 == nil }) { fail("send_failed", "image_unreadable") }
     if files.contains(where: { !FileManager.default.isReadableFile(atPath: $0) }) { fail("send_failed", "file_unreadable") }
@@ -442,8 +442,13 @@ func send(name rawName: String, text rawText: String, images: [String], files: [
         failed(sentSteps > 0 ? "partial_sent" : "send_failed", detail)
     }
 
-    func sendText() {
-        refreshParts()
+    func sendText(_ text: String) {
+        if sentSteps > 0 { usleep(500_000) }
+        refreshParts() // after the pause: KakaoTalk may replace the elements meanwhile
+        if sentSteps > 0 {
+            // Somebody started to write here meanwhile: theirs is left alone.
+            if !str(parts.input, kAXValueAttribute).isEmpty { stepFailed("input_changed") }
+        }
         // From here until the send, a termination takes our text back out of the input box.
         activeInput = (parts.input, norm(text))
         defer { activeInput = nil }
@@ -630,11 +635,14 @@ func send(name rawName: String, text rawText: String, images: [String], files: [
         imageSteps.forEach(sendImage)
         files.forEach(sendFile)
     }
+    func sendTexts() {
+        texts.forEach(sendText)
+    }
     if imageFirst {
         sendAttachments()
-        if !text.isEmpty { sendText() }
+        sendTexts()
     } else {
-        if !text.isEmpty { sendText() }
+        sendTexts()
         sendAttachments()
     }
     if !really { finish(["result": "dry_run_ok", "images": imageSteps.count, "files": files.count]) }
@@ -849,6 +857,7 @@ switch args.first {
 case "status": status()
 case "friends": friends()
 case "send" where args.count >= 3:
+    var texts = [args[2]]
     var images: [String] = []
     var files: [String] = []
     var imageFirst = false
@@ -859,6 +868,7 @@ case "send" where args.count >= 3:
         switch flag {
         case "--send": really = true
         case "--image-first": imageFirst = true
+        case "--text" where !rest.isEmpty: texts.append(rest.removeFirst())
         case "--image" where !rest.isEmpty: images.append(rest.removeFirst())
         case "--file" where !rest.isEmpty: files.append(rest.removeFirst())
         default:
@@ -866,8 +876,8 @@ case "send" where args.count >= 3:
             exit(2)
         }
     }
-    send(name: args[1], text: args[2], images: images, files: files, imageFirst: imageFirst, really: really)
+    send(name: args[1], texts: texts, images: images, files: files, imageFirst: imageFirst, really: really)
 default:
-    FileHandle.standardError.write("usage: kakao-mac status | friends | send <name> <text> [--image <path>]... [--file <path>]... [--image-first] [--send]\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: kakao-mac status | friends | send <name> <text> [--text <another message>]... [--image <path>]... [--file <path>]... [--image-first] [--send]\n".data(using: .utf8)!)
     exit(2)
 }
