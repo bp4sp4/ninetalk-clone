@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useConfirm } from "@/components/confirm-sheet";
+import { HistorySheet } from "@/components/history-sheet";
 import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
 import { addFriends, addToGroup, createGroups, deleteGroup, moveGroup, moveToGroup, removeFromGroup, renameGroup, updateFriend } from "@/lib/actions";
@@ -107,6 +108,7 @@ export function GroupsManager({
   const [pasted, setPasted] = useState<string | null>(null);
   /** The people a group is being chosen for. */
   const [placing, setPlacing] = useState<{ ids: number[]; who: string } | null>(null);
+  const [history, setHistory] = useState<string | null>(null);
   const [memo, setMemo] = useState<{ id: number; text: string } | null>(null);
 
   // The group shown may have been deleted.
@@ -199,6 +201,7 @@ export function GroupsManager({
   return (
     <div>
       {sheet}
+      {history !== null && <HistorySheet name={history} onClose={() => setHistory(null)} />}
       {placing && (
         <GroupSheet
           title={group ? `${placing.who}을 어느 그룹으로 옮길까요?` : `${placing.who}을 어느 그룹에 넣을까요?`}
@@ -445,7 +448,13 @@ export function GroupsManager({
                     )}
                   </div>
                   <div className="flex shrink-0 flex-col items-end gap-1">
-                    <span className="text-xs text-muted">{agoText(lastSent[friend.name], today)}</span>
+                    {lastSent[friend.name] ? (
+                      <button type="button" className="text-xs text-muted underline-offset-2 hover:underline" title="보낸 내역 보기" onClick={() => setHistory(friend.name)}>
+                        {agoText(lastSent[friend.name], today)}
+                      </button>
+                    ) : (
+                      <span className="text-xs text-muted">{agoText(undefined, today)}</span>
+                    )}
                     {others.length > 0 && (
                       <button type="button" className="text-sm font-medium text-accent underline-offset-2 hover:underline" disabled={pending} onClick={() => setPlacing({ ids: [friend.id], who: `${friend.name}님` })}>
                         {group ? "옮기기" : "그룹에 넣기"}

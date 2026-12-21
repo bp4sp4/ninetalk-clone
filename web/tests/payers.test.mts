@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { callName, findPayer, friendsOfStudents } from "../lib/payers.ts";
+import { callName, findPayer, friendsOfStudents, oddName } from "../lib/payers.ts";
 import { parseSnapshot } from "../lib/sd/types.ts";
 
 const payers = [
@@ -100,5 +100,15 @@ test("what a friend is called in a text", () => {
     ["1234", "1234"],
     ["ㅋㅋ", "ㅋㅋ"],
     ["님", "님"],
+    ["홍길동씨", "홍길동"],
+    ["홍길동 씨", "홍길동"],
+    ["홍길동씨님", "홍길동"],
+    ["사복)홍길동씨 고졸", "홍길동 고졸"],
+    ["홍길동씨 어머니", "홍길동 어머니"],
+    ["홍길동 어머님", "홍길동 어머"],
+    ["아저씨", "아저씨"],
+    ["홍길동 씨앗", "홍길동 씨앗"],
   ]) assert.equal(callName(kakaoName), name, kakaoName);
+  for (const name of ["홍길동", "홍길동 어머니", "홍길동 팀장", "홍길동 어머", "남궁길동"]) assert.equal(oddName(name), false, name);
+  for (const name of ["김씨", "홍길동 고졸", "홍길동 고졸 당근", "Kim Lee", "1234", "홍"]) assert.equal(oddName(name), true, name);
 });

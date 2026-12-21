@@ -4,10 +4,12 @@ import { refresh } from "next/cache";
 import { isImageType } from "./attachments";
 import { requireUser } from "./auth";
 import { db, transaction } from "./db";
-import { addJobFiles, closeLostJob, filesOf, insertJob, keepLastResults, loadSendPayload, saveSendResults, storeFiles, type SendPayload } from "./jobs";
+import { AUTO_TITLE, certainlyNot } from "./daemon";
+import { addJobFiles, closeLostJob, copyStoredFiles, filesOf, insertJob, keepLastResults, loadSendPayload, saveSendResults, storeFiles, type SendPayload, type StoredFile } from "./jobs";
 import { NAME_TOKEN, renderMessage } from "./message";
-import { SPEED_PRESETS, customSettingError, isSpeedPreset, type SpeedSetting } from "./send-speed";
-import type { SenderType } from "./data";
+import { SPEED_PRESETS, customSettingError, isSpeedPreset, type SendMode, type SpeedSetting } from "./send-speed";
+import { getJobs, type JobSummary, type SenderType } from "./data";
+import { callName } from "./payers";
 
 /** `id`: the row an action created, when the caller needs it (e.g. the new send job). */
 export type ActionResult = { ok: true; message?: string; id?: number } | { ok: false; error: string };
@@ -221,6 +223,162 @@ export async function removeFromGroup(groupId: number, friendIds: number[]): Pro
   return { ok: true, message: `${owned.length}명을 그룹에서 뺐습니다.` };
 }
 
+// ---------- saved texts ----------
+
+/** Keeps a text under a name; one with that name is replaced. */
+export async function saveText(label: string, text: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const name = String(label).trim();
+  const body = String(text).trim();
+  if (!name || name.length > 20) return { ok: false, error: "문구 이름은 1~20자로 적어 주세요." };
+  if (!body || body.length > 3000) return { ok: false, error: "저장할 문구를 1~3000자로 적어 주세요." };
+  const { n } = db.prepare("SELECT count(*) AS n FROM saved_texts WHERE user_id = ? AND label != ?").get(user.id, name) as { n: number };
+  if (n >= 50) return { ok: false, error: "문구는 50개까지 저장할 수 있습니다. 안 쓰는 문구를 지워 주세요." };
+  db.prepare("INSERT INTO saved_texts (user_id, label, text) VALUES (?, ?, ?) ON CONFLICT (user_id, label) DO UPDATE SET text = excluded.text").run(user.id, name, body);
+  refresh();
+  return { ok: true, message: `‘${name}’ 문구를 저장했습니다.` };
+}
+
+export async function deleteText(id: number): Promise<ActionResult> {
+  const user = await requireUser();
+  db.prepare("DELETE FROM saved_texts WHERE id = ? AND user_id = ?").run(id, user.id);
+  refresh();
+  return { ok: true };
+}
+
+// ---------- send history ----------
+
+export async function findJobs(query: string): Promise<JobSummary[]> {
+  return getJobs(String(query).trim().slice(0, 50));
+}
+
+export async function setJobMemo(id: number, memo: string): Promise<ActionResult> {
+  const user = await requireUser();
+  db.prepare("UPDATE send_jobs SET memo = ? WHERE id = ? AND user_id = ?").run(String(memo).trim().slice(0, 200), id, user.id);
+  refresh();
+  return { ok: true };
+}
+
+export type SentTo = {
+  id: number;
+  /** The friend's name now: it may have been corrected since. */
+  name: string;
+  /** The name at that time; the text may hold it. */
+  nameThen: string;
+  friendId: number | null;
+  text: string;
+  status: "pending" | "sent" | "failed";
+  error: string | null;
+  /** The same message went out to them in another request, or may have. */
+  again: boolean;
+};
+
+/** The receivers of a request with each one's text. */
+export async function getJobPeople(jobId: number): Promise<SentTo[]> {
+  const user = await requireUser();
+  return peopleOf(user.id, jobId);
+}
+
+function peopleOf(userId: number, jobId: number): SentTo[] {
+  const rows = db
+    .prepare(
+      `SELECT r.id, coalesce(f.name, r.name) AS name, r.name AS nameThen,
+              coalesce(f.id, (SELECT min(x.id) FROM friends x WHERE x.user_id = j.user_id AND x.name = r.name)) AS friendId,
+              r.text, r.status, r.error
+       FROM send_job_recipients r JOIN send_jobs j ON j.id = r.job_id LEFT JOIN friends f ON f.id = r.friend_id
+       WHERE r.job_id = ? AND j.user_id = ? ORDER BY r.id`,
+    )
+    .all(jobId, userId) as Omit<SentTo, "again">[];
+  // Any other request, not only later ones: one made before this one may have been sent after it. Much older ones are
+  // a text that is sent again every term, say.
+  const elsewhere = sameAs(
+    userId,
+    "j.id != ? AND r.status != 'pending' AND (j.id > ? OR j.created_at >= datetime((SELECT created_at FROM send_jobs WHERE id = ?), '-3 days'))",
+    [jobId, jobId, jobId],
+    (row) => !certainlyNot(row),
+  );
+  const files = filesKey(jobId);
+  return rows.map(({ id, name, nameThen, friendId, text, status, error }) => ({
+    id, name, nameThen, friendId, text, status, error,
+    again: elsewhere.has(messageKey(name, text, files)) || elsewhere.has(messageKey(nameThen, text, files)),
+  }));
+}
+
+/** What tells two messages to one person apart. Without a text it is the photos and files. */
+const messageKey = (name: string, text: string, files: string) => JSON.stringify([name, text.trim() || files]);
+const FILES = "(SELECT group_concat(file_name || ':' || size, '|') FROM (SELECT file_name, size FROM send_job_files WHERE job_id = j.id ORDER BY id))";
+const filesKey = (jobId: number) => (db.prepare(`SELECT ${FILES} AS files FROM send_jobs j WHERE j.id = ?`).get(jobId) as { files: string | null }).files ?? "";
+
+/** The messages of other requests under this condition. */
+function sameAs(userId: number, where: string, values: number[], keep: (row: { status: string; error: string | null }) => boolean = () => true): Set<string> {
+  const rows = db
+    .prepare(`SELECT r.name, r.text, r.status, r.error, CASE WHEN trim(r.text) = '' THEN ${FILES} END AS files FROM send_job_recipients r JOIN send_jobs j ON j.id = r.job_id WHERE j.user_id = ? AND ${where}`)
+    .all(userId, ...values) as { name: string; text: string; status: string; error: string | null; files: string | null }[];
+  return new Set(rows.filter(keep).map((row) => messageKey(row.name, row.text, row.files ?? "")));
+}
+
+/** A new request with the same texts and files, to everybody or only to those who certainly did not get it. It is sent from 발송 내역 after a confirm. */
+export async function resendJob(jobId: number, who: "all" | "missed"): Promise<ActionResult> {
+  const user = await requireUser();
+  const job = db.prepare("SELECT title, honorific_text, talkdown_text, image_first, interval_ms, split_send_count, send_mode, status, created_at FROM send_jobs WHERE id = ? AND user_id = ?").get(jobId, user.id) as
+    | { title: string; honorific_text: string; talkdown_text: string; image_first: number; interval_ms: number | null; split_send_count: number | null; send_mode: SendMode | null; status: string; created_at: string }
+    | undefined;
+  if (!job) return { ok: false, error: "발송 요청을 찾을 수 없습니다." };
+  if (job.status === "queued" || job.status === "sending") return { ok: false, error: "아직 끝나지 않은 발송입니다." };
+  // The automatic notices keep their own record of who got what and would send it to the same people again.
+  if (job.title.startsWith(AUTO_TITLE)) return { ok: false, error: "자동발송으로 나간 카톡입니다. 두 번 가지 않게 ‘자동발송’ 화면에서 다시 보내거나, ‘다른 문구로’ 보내 주세요." };
+  const people = peopleOf(user.id, jobId).filter((person) => who === "all" || (certainlyNot(person) && !person.again));
+  const recipients = people.filter((person, index) => people.findIndex((other) => other.name === person.name) === index);
+  if (recipients.length === 0) return { ok: false, error: "다시 보낼 사람이 없습니다." };
+  const renamed = recipients.filter((person) => person.name !== person.nameThen && person.text.includes(callName(person.nameThen)) && callName(person.nameThen) !== callName(person.name));
+  if (renamed.length > 0) return { ok: false, error: `그사이 이름을 고친 사람이 ${renamed.length}명 있어(${renamed[0].name}) 문구에 옛 이름이 남습니다. ‘다른 문구로’ 보내 주세요.` };
+  // Pressed twice, or an earlier one was made and not sent yet: the same text would go out twice.
+  const queued = sameAs(user.id, "j.status IN ('queued', 'sending') AND r.status = 'pending'", []);
+  const sentFiles = filesKey(jobId);
+  const waiting = recipients.filter((person) => queued.has(messageKey(person.name, person.text, sentFiles))).length;
+  if (waiting > 0) return { ok: false, error: `${waiting}명은 같은 카톡이 이미 대기 중입니다. 대기 중인 발송을 먼저 보내거나 취소해 주세요.` };
+
+  let files: StoredFile[];
+  try {
+    files = await copyStoredFiles(`again-${Date.now()}`, db.prepare("SELECT file_name, mime, size, path FROM send_job_files WHERE job_id = ? ORDER BY id").all(jobId) as StoredFile[]);
+  } catch {
+    return { ok: false, error: "그때 보낸 사진·파일을 찾을 수 없습니다. ‘다른 문구로’를 눌러 새로 붙여 주세요." };
+  }
+  const normal = SPEED_PRESETS.normal;
+  const id = transaction(() => {
+    const created = insertJob({
+      userId: user.id,
+      title: job.title,
+      honorific: job.honorific_text,
+      talkdown: job.talkdown_text,
+      speed: { intervalMs: job.interval_ms ?? normal.intervalMs, splitCount: job.split_send_count ?? normal.splitCount, mode: job.send_mode ?? normal.mode },
+      imageFirst: job.image_first === 1,
+      recipients: recipients.map(({ name, text, friendId }) => ({ name, text, friendId: friendId ?? undefined })),
+    });
+    addJobFiles(created.id, files);
+    const day = (db.prepare("SELECT strftime('%m/%d', ?, 'localtime') AS day").get(job.created_at) as { day: string }).day;
+    db.prepare("UPDATE send_jobs SET memo = ? WHERE id = ?").run(`${day} 발송을 다시 보냄${who === "missed" ? " (못 받은 사람)" : ""}`, created.id);
+    return created.id;
+  });
+  refresh();
+  return { ok: true, id };
+}
+
+export type Sent = { id: number; at: string; text: string; status: "pending" | "sent" | "failed"; error: string | null; files: number };
+
+/** What was sent to one KakaoTalk friend, newest first. */
+export async function historyOf(name: string): Promise<Sent[]> {
+  const user = await requireUser();
+  const rows = db
+    .prepare(
+      `SELECT r.id, j.created_at AS at, r.text, r.status, r.error, (SELECT count(*) FROM send_job_files f WHERE f.job_id = j.id) AS files
+       FROM send_job_recipients r JOIN send_jobs j ON j.id = r.job_id
+       WHERE j.user_id = ? AND r.name = ? AND NOT (r.status = 'pending' AND j.status IN ('canceled', 'done')) ORDER BY r.id DESC LIMIT 30`,
+    )
+    .all(user.id, String(name)) as Sent[];
+  return rows.map(({ id, at, text, status, error, files }) => ({ id, at, text, status, error, files }));
+}
+
 // ---------- send jobs ----------
 
 export async function createSendJob(formData: FormData): Promise<ActionResult> {
@@ -287,7 +445,7 @@ export async function createSendJob(formData: FormData): Promise<ActionResult> {
         friendId: recipient.id,
         name: recipient.name,
         senderType: recipient.sender_type,
-        text: renderMessage(recipient.name, recipient.sender_type, honorific, talkdown),
+        text: renderMessage(callName(recipient.name), recipient.sender_type, honorific, talkdown),
       })),
     });
     addJobFiles(id, stored);

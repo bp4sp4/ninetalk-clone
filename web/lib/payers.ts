@@ -38,8 +38,16 @@ export function callName(kakaoName: string): string {
     .replace(/^[ㄱ-ㅎㅏ-ㅣ]+[\s._-]*(?=[가-힣])/, "") // a mark to sort the friend list by
     .split(/[\d(\[（【/]/)[0]
     .replace(/[^\p{L}\p{N}]+$/u, "")
+    .replace(/^([가-힣]{2,4})(?<!아저|아가)\s?씨(?:\s?님)?(?=\s|$)/, "$1") // "홍길동씨", "홍길동씨 어머니"
     .replace(/(?<=\S)\s*님$/, "");
   return called || name;
+}
+
+const TITLE = /^(어머니|아버지|어머|아버|부모|엄마|아빠|남편|아내|보호자|학부모|선생|교수|원장|대표|사장|실장|부장|차장|과장|팀장|대리|주임|이사|소장|센터장|매니저|이모|삼촌|언니|오빠|누나|형)$/;
+/** Not a plain Korean name, alone or with a title: worth a look before "{이름}님" goes out ("홍길동 고졸", "김씨"). */
+export function oddName(called: string): boolean {
+  const [name, title, ...more] = called.split(/\s+/);
+  return !/^[가-힣]{2,4}$/.test(name) || (name.endsWith("씨") && name !== "아저씨") || more.length > 0 || (title !== undefined && !TITLE.test(title));
 }
 
 /** How many letters of a are in b in the same order. */

@@ -24,6 +24,7 @@ export type Group = {
 export type JobSummary = {
   id: number;
   title: string;
+  memo: string;
   status: "queued" | "sending" | "done" | "canceled";
   total: number;
   sent: number;
@@ -102,22 +103,35 @@ export async function getGroups(): Promise<Group[]> {
   }));
 }
 
-export async function getJobs(limit = 50): Promise<JobSummary[]> {
+export type SavedText = { id: number; label: string; text: string };
+
+export async function getSavedTexts(): Promise<SavedText[]> {
   const user = await requireUser();
+  return (db.prepare("SELECT id, label, text FROM saved_texts WHERE user_id = ? ORDER BY id").all(user.id) as SavedText[]).map(({ id, label, text }) => ({ id, label, text }));
+}
+
+/** The newest requests; with a query, those whose text, memo or receivers contain it. */
+export async function getJobs(query = "", limit = 50): Promise<JobSummary[]> {
+  const user = await requireUser();
+  const like = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
   const rows = db
     .prepare(
-      `SELECT j.id, j.title, j.status, j.created_at,
+      `SELECT j.id, j.title, j.memo, j.status, j.created_at,
               (SELECT count(*) FROM send_job_recipients r WHERE r.job_id = j.id) AS total,
               (SELECT count(*) FROM send_job_recipients r WHERE r.job_id = j.id AND r.status = 'sent') AS sent,
               (SELECT count(*) FROM send_job_recipients r WHERE r.job_id = j.id AND r.status = 'failed') AS failed,
               (SELECT count(*) FROM send_job_files f WHERE f.job_id = j.id) AS file_count,
               (SELECT count(*) FROM send_job_files f WHERE f.job_id = j.id
                  AND f.mime NOT IN (${[...IMAGE_TYPES].map((type) => `'${type}'`).join(", ")})) AS document_count
-       FROM send_jobs j WHERE j.user_id = ? ORDER BY j.id DESC LIMIT ?`,
+       FROM send_jobs j
+       WHERE j.user_id = ? AND (? = '' OR j.memo LIKE ? ESCAPE '\\'
+         OR EXISTS (SELECT 1 FROM send_job_recipients r WHERE r.job_id = j.id AND (r.name LIKE ? ESCAPE '\\' OR r.text LIKE ? ESCAPE '\\')))
+       ORDER BY j.id DESC LIMIT ?`,
     )
-    .all(user.id, limit) as {
+    .all(user.id, query, like, like, like, limit) as {
     id: number;
     title: string;
+    memo: string;
     status: JobSummary["status"];
     created_at: string;
     total: number;
@@ -134,6 +148,7 @@ export async function getJobs(limit = 50): Promise<JobSummary[]> {
   return rows.map((row) => ({
     id: row.id,
     title: row.title,
+    memo: row.memo,
     status: row.status,
     total: row.total,
     sent: row.sent,

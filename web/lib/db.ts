@@ -145,9 +145,18 @@ CREATE TABLE IF NOT EXISTS auto_sends (
   recipient_id INTEGER NOT NULL,
   PRIMARY KEY (notice_key, student_id)
 );
+
+-- Texts the staff keep for themselves, next to the seven notices.
+CREATE TABLE IF NOT EXISTS saved_texts (
+  id      INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label   TEXT NOT NULL,
+  text    TEXT NOT NULL,
+  UNIQUE (user_id, label)
+);
 `;
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const globalForDb = globalThis as unknown as { ninetalkDb?: DatabaseSync; ninetalkSchema?: number };
 
@@ -164,6 +173,9 @@ function migrate(conn: DatabaseSync) {
   }
   if (!jobColumns.some((column) => column.name === "send_mode")) {
     conn.exec("ALTER TABLE send_jobs ADD COLUMN send_mode TEXT");
+  }
+  if (!jobColumns.some((column) => column.name === "memo")) {
+    conn.exec("ALTER TABLE send_jobs ADD COLUMN memo TEXT NOT NULL DEFAULT ''");
   }
 }
 

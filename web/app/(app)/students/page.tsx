@@ -3,7 +3,7 @@ import { PanelSkeleton } from "@/components/page-header";
 import { dueToday, getRules, getSender } from "@/lib/auto/store";
 import { commonValues, RULE_INFO } from "@/lib/auto/rules";
 import { localDate, localMinute } from "@/lib/auto/schedule";
-import { getFriends, getGroups } from "@/lib/data";
+import { getFriends, getGroups, getSavedTexts } from "@/lib/data";
 import { callName } from "@/lib/payers";
 import { isActive, veteransOf, weekNotes } from "@/lib/auto/rules";
 import { allCareStudents, autoOffStudents, currentSnapshot, loadProblem, messagedToday, refreshSnapshot, snapshotProblem, studentLinks } from "@/lib/students";
@@ -69,6 +69,7 @@ async function StudentsPanel() {
       friendNames={friends.map((friend) => friend.name)}
       payers={snapshot.payers ?? []}
       templates={rules.map((rule) => ({ label: RULE_INFO[rule.kind].label, text: rule.text }))}
+      savedTexts={await getSavedTexts()}
       manager={snapshot.manager}
       syncedAt={snapshot.syncedAt}
       problem={rules.some((rule) => rule.enabledAt !== null) ? "" : snapshotProblem(snapshot)} // with a notice on, the banner says it

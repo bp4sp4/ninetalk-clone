@@ -6,7 +6,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useConfirm } from "@/components/confirm-sheet";
 import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
-import { cancelJob, closeJob, getSendPayload, recordSendResults } from "@/lib/actions";
+import { formatTime } from "@/components/history-sheet";
+import { cancelJob, closeJob, findJobs, getSendPayload, recordSendResults } from "@/lib/actions";
 import type { JobSummary } from "@/lib/data";
 import {
   DAEMON_STATE_LABELS,
@@ -20,6 +21,7 @@ import {
   type DaemonStatus,
   type SendRunState,
 } from "@/lib/daemon";
+import { JobDetail } from "./job-detail";
 
 const STATUS: Record<JobSummary["status"], { label: string; className: string }> = {
   queued: { label: "대기 중", className: "bg-warn-soft text-warn" },
@@ -34,10 +36,6 @@ const RUN_END: Record<Exclude<SendRunState, "running">, string> = {
   stopped: "발송을 중단했습니다. 남은 사람은 대기 중으로 돌아갑니다.",
   failed: "PC 프로그램이 발송을 멈췄습니다(카카오톡 상태를 확인하세요). 남은 사람은 대기 중으로 돌아갑니다.",
 };
-
-// SQLite datetime('now') is UTC without a zone suffix.
-const formatTime = (value: string) =>
-  new Date(`${value.replace(" ", "T")}Z`).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" });
 
 type ActiveRun = { jobId: number; handled: number; total: number };
 
@@ -65,12 +63,35 @@ function unsupportedReason(job: JobSummary, support: Support) {
   return null;
 }
 
-export function JobsList({ jobs }: { jobs: JobSummary[] }) {
-  const { pending, notice, setNotice, run } = useAction();
+export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a new text to the same people is written. */ writePage: "/students" | "/compose" }) {
+  const action = useAction();
+  const { pending, notice, setNotice, run } = action;
   const { ask, sheet } = useConfirm();
   const router = useRouter();
   const [active, setActive] = useState<ActiveRun | null>(null);
   const [starting, setStarting] = useState(false);
+  const [opened, setOpened] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
+  /** The answer to the search, also about requests older than the ones listed. */
+  const [found, setFound] = useState<{ query: string; jobs: JobSummary[] } | null>(null);
+  const wanted = query.trim();
+  useEffect(() => {
+    if (!wanted) return;
+    let gone = false;
+    const timer = setTimeout(
+      () =>
+        findJobs(wanted).then(
+          (answer) => !gone && setFound({ query: wanted, jobs: answer }),
+          () => !gone && setNotice({ tone: "error", text: "찾지 못했습니다. 잠시 후 다시 해 주세요." }),
+        ),
+      300,
+    );
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+    };
+  }, [wanted, jobs, setNotice]); // jobs: again when something was sent or changed
+  const listed = wanted ? (found?.query === wanted ? found.jobs : null) : jobs;
   // What the PC program can send besides text (images: Mac and Windows; files: Windows). null = unknown.
   const [support, setSupport] = useState<Support | null>(null);
   useEffect(() => {
@@ -294,8 +315,10 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
           </button>
         </div>
       )}
+      <input className="input mb-3 bg-surface" type="search" placeholder="받은 사람, 문구, 메모로 찾기" aria-label="발송 내역 찾기" value={query} onChange={(event) => setQuery(event.target.value)} />
       <ul className="card p-2">
-        {jobs.map((job) => {
+        {(listed === null || listed.length === 0) && <li className="py-14 text-center text-[15px] text-muted">{listed === null ? "찾는 중…" : "찾는 발송 내역이 없어요."}</li>}
+        {listed?.map((job) => {
           const status = STATUS[job.status];
           const progress = job.total ? Math.round(((job.sent + job.failed) / job.total) * 100) : 0;
           const isActive = active?.jobId === job.id;
@@ -308,12 +331,13 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
                   {formatTime(job.createdAt)} · {job.total}명{job.fileCount > 0 && ` · ${attachmentLabel(job)}`}
                   {(job.sent > 0 || job.failed > 0) && ` · 성공 ${job.sent} / 실패 ${job.failed}`}
                 </p>
+                {job.memo && opened !== job.id && <p className="mt-0.5 truncate text-sm text-body">메모: {job.memo}</p>}
                 {job.status === "sending" && (
                   <div className="mt-2 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-fill-strong">
                     <div className="h-full bg-accent" style={{ width: `${progress}%` }} />
                   </div>
                 )}
-                {job.failures.length > 0 && (
+                {job.failures.length > 0 && opened !== job.id && (
                   <details className="mt-1 text-sm text-muted">
                     <summary className="cursor-pointer">실패 {job.failed}명 보기</summary>
                     <ul className="mt-1 space-y-0.5">
@@ -364,6 +388,10 @@ export function JobsList({ jobs }: { jobs: JobSummary[] }) {
                   결과 정리하기
                 </button>
               )}
+              <button type="button" className="btn" aria-expanded={opened === job.id} onClick={() => setOpened(opened === job.id ? null : job.id)}>
+                {opened === job.id ? "닫기" : job.status === "done" || job.status === "canceled" ? "자세히 · 다시 보내기" : "자세히"}
+              </button>
+              {opened === job.id && <JobDetail job={job} writePage={writePage} action={action} ask={ask} busy={starting || active !== null} />}
             </li>
           );
         })}
