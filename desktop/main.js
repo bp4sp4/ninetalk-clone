@@ -170,6 +170,7 @@ function startWebServer() {
       NINETALK_LOCAL_MODE: "1",
       NINETALK_DATA_DIR: dataDir,
       NINETALK_CONTROL_KEY: CONTROL_KEY,
+      NINETALK_APP_VERSION: app.getVersion(), // for the "새 버전" notice (web/app/api/update)
       ...license.officeEnv(), // the token's own students come from the office (web/lib/office.ts)
       NINETALK_AUTO: "1", // automatic notices (web/lib/auto/runner.ts) run only in the app
       NODE_NO_WARNINGS: "1",
