@@ -1,0 +1,91 @@
+# One installer: builds it and, on a version tag, puts it on that version's release page.
+# Called once for Windows and once for Mac by desktop-release.yml, so neither waits for the other.
+name: desktop-installer
+
+on:
+  workflow_call:
+    inputs:
+      os: { type: string, required: true }
+      script: { type: string, required: true }
+      files: { type: string, required: true }
+
+permissions:
+  contents: read
+
+env:
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 60 # the Windows installer packs the web server and the self-contained .NET daemon
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches desktop/package.json version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version=$(node -p "require('./desktop/package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match desktop/package.json version $version"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22 # web needs node:sqlite (22.13+)
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+
+      - uses: actions/setup-dotnet@v4
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install web dependencies
+        run: npm ci
+        working-directory: web
+
+      - name: Install desktop dependencies
+        run: npm ci
+        working-directory: desktop
+
+      - name: Build installer
+        run: npm run ${{ inputs.script }}
+        working-directory: desktop
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ runner.os }}
+          path: ${{ inputs.files }}
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    # Only a tag push releases; a manual run started on a tag still just builds.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-${{ startsWith(inputs.os, 'macos') && 'macOS' || 'Windows' }}
+          path: installers
+
+      - name: Publish on the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la installers
+          # Whichever installer is ready first makes the page; the other one is added to it. Both at the same moment:
+          # one of the two creates fails, and the upload goes to the page the other made.
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --prerelease --verify-tag --title "$GITHUB_REF_NAME (시험판)" --generate-notes \
+            || sleep 5
+          gh release upload "$GITHUB_REF_NAME" installers/* --clobber --repo "$GITHUB_REPOSITORY"
