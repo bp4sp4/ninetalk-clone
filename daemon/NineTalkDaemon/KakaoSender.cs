@@ -737,7 +737,7 @@ static class KakaoSender
         var rect = Native.WindowRect(window);
         log($"  파일 전송 창 0x{window:X} {Native.ClassName(window)} {rect.Width}x{rect.Height}, 소유 창 {(Native.GetWindow(window, Native.GW_OWNER) == chat ? "채팅창" : "파일 선택 창")}");
         await job.User.GiveBackAsync();
-        var (problem, unsure) = await PressFileSheetAsync(window, log);
+        var (problem, unsure) = await PressFileSheetAsync(window, count, log);
         // The 열기 window goes away with the 파일 전송 window; if it stays, it is cancelled (our path is in it).
         if (await WaitForAsync(3000, () => DialogOpen() ? null : (bool?)true) is null && !await CancelSheetAsync(dialog))
             return (problem ?? "파일 선택 창이 닫히지 않음", true);
@@ -752,8 +752,10 @@ static class KakaoSender
     /// refused the file: closed, nothing went out. Otherwise the word "전송" (or "보내기") standing alone is the
     /// button (the title "파일 전송" and "전송 가능 1" are longer), clicked; the window closing means it was sent.
     /// OCR text is never logged: it holds the file's name.
+    /// Several photos (count) are sent one by one after a plain failure. So a window closed here that did not say it is the
+    /// "파일 전송" window leaves the outcome unknown: the real one may still come and be taken for a single photo's.
     /// </summary>
-    static async Task<(string? problem, bool unsure)> PressFileSheetAsync(IntPtr window, Action<string> log)
+    static async Task<(string? problem, bool unsure)> PressFileSheetAsync(IntPtr window, int count, Action<string> log)
     {
         async Task<bool> Close()
         {
@@ -778,7 +780,7 @@ static class KakaoSender
             catch (Exception ex) { log("  파일 전송 창 글자를 읽지 못함: " + ex.Message); }
             if (lines.Count > 0) break;
         }
-        if (lines.Count == 0) return ("파일 전송 창의 글자를 읽지 못함", !await Close());
+        if (lines.Count == 0) return ("파일 전송 창의 글자를 읽지 못함", !await Close() || count > 1);
         if (lines.Any(l => Plain(l.Text).Contains("전송불가") || Plain(l.Text).Contains("열수없")))
         {
             log("  카카오톡이 파일을 받지 않음 (전송 불가)");
@@ -796,14 +798,14 @@ static class KakaoSender
         if (button is null)
         {
             log($"  파일 전송 창에서 전송 버튼 글자를 찾지 못함 (읽은 줄 {lines.Count}개)");
-            return ("파일 전송 창의 전송 버튼을 찾지 못함", !await Close());
+            return ("파일 전송 창의 전송 버튼을 찾지 못함", !await Close() || count > 1 && !lines.Any(l => Plain(l.Text).Contains("파일전송")));
         }
         var rect = Native.WindowRect(window);
         var pt = new Native.POINT { X = rect.Left + button.Bounds.Left + button.Bounds.Width / 2, Y = rect.Top + button.Bounds.Top + button.Bounds.Height / 2 };
         Native.ScreenToClient(window, ref pt);
         log($"  파일 전송 버튼 {pt.X},{pt.Y}");
         FriendListReader.Click(window, pt.X, pt.Y);
-        if (await WaitForAsync(8000, () => Native.IsWindow(window) && Native.IsWindowVisible(window) ? null : (bool?)true) is null)
+        if (await WaitForAsync(8000 + (count - 1) * 500, () => Native.IsWindow(window) && Native.IsWindowVisible(window) ? null : (bool?)true) is null)
         {
             // Still open after the click: it may still have sent (closing late), so the outcome is unknown.
             await Close();

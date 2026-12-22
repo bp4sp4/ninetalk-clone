@@ -434,7 +434,8 @@ async function runSend({ job_id, recipients, speed_rate, interval_ms, send_mode,
         break;
       }
       // kakao-mac was killed or crashed midway: KakaoTalk's state is unknown, so do not go on to the next person.
-      const brokenRun = ["timeout", "unexpected_output", "binary_not_found"].includes(out.detail) || String(out.detail ?? "").startsWith("exit_");
+      // The same when it cannot tell whether something went out (as on Windows).
+      const brokenRun = out.error === "unknown_result" || ["timeout", "unexpected_output", "binary_not_found"].includes(out.detail) || String(out.detail ?? "").startsWith("exit_");
       if (!ok && brokenRun) {
         log("kakao-mac 이 끝까지 실행되지 않아 멈춥니다:", out.detail);
         finalState = "failed";

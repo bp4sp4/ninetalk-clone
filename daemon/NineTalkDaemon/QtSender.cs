@@ -879,7 +879,7 @@ sealed class QtSender(QtKakao start, SendSession job)
 
             Sheet? question = null;
             QtKakao.Item? send = null;
-            for (var clock = Stopwatch.StartNew(); send is null && clock.ElapsedMilliseconds < 10_000;)
+            for (var clock = Stopwatch.StartNew(); send is null && clock.ElapsedMilliseconds < 10_000 + (paths.Count - 1) * 500;)
             {
                 await Task.Delay(200);
                 try
@@ -907,7 +907,7 @@ sealed class QtSender(QtKakao start, SendSession job)
             catch (Exception ex) when (QtKakao.IsPassing(ex)) { } // busy: where it was
             log($"  확인 창의 전송 누름 ({(sheet.Host == chat ? "채팅창 안" : "따로 뜬 창")}, 단추 {yes.Name.Length}자)");
             QtKakao.Click(sheet.Host, yes.Box);
-            if (!await SheetGoneAsync(chat, before, 12_000))
+            if (!await SheetGoneAsync(chat, before, 12_000 + (paths.Count - 1) * 500))
             {
                 log($"  확인 창 안: {Kinds(sheet.Element)}, 단추 [{ButtonNames(sheet.Element)}]");
                 await CancelAsync(sheet, chat, before);
