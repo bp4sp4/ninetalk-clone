@@ -6,23 +6,29 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { NoticeBar } from "@/components/notice-bar";
 import { PickedOutside } from "@/components/picked-outside";
 import { useAction } from "@/components/use-action";
-import { ALIKE, LEAD_KINDS, numberOf, type Lead, type LeadKind, type LeadMatch, type QuickCheck } from "@/lib/leads";
-import { findNewFriends, reloadLeads, saveLeadLinks } from "@/lib/office-actions";
+import { ALIKE, LEAD_KINDS, numberOf, type FindResult, type Lead, type LeadKind, type LeadMatch, type QuickCheck } from "@/lib/leads";
+import { closeFindNote, findNewFriends, reloadLeads, saveLeadLinks, stopFinding } from "@/lib/office-actions";
 import { putPick, useSent } from "@/lib/pick";
-import { FindFriendsCard, useFinding, type Finding } from "./find-friends";
+import { FindPanel, useFinding, type Finding } from "./find-friends";
 import { QuickCheckSheet } from "./quick-check";
 
 export type Person = Lead & { key: string; match: LeadMatch; /** Of the linked friend. */ friendId: number | null; /** Tied by itself, because name and number are the same. */ auto: boolean; /** Why not to write again without a look. */ busy: string | null };
 
-type Show = "all" | "linked" | "check" | "none" | "today";
+/** The three lists: write to them, look at them, or they are not in KakaoTalk yet. */
+type Show = "linked" | "check" | "none";
+const TABS: Record<Show, { label: string; columns: string; grid: string; empty: string }> = {
+  linked: { label: "카톡 연결됨", columns: "연결된 카톡 친구", grid: "md:grid-cols-[minmax(0,1.3fr)_minmax(0,1.4fr)_5.5rem_minmax(0,1.5fr)_3.5rem]", empty: "아직 카톡 친구와 연결된 사람이 없어요." },
+  check: { label: "확인 필요", columns: "비슷한 카톡 친구", grid: "md:grid-cols-[minmax(0,1.3fr)_minmax(0,1.4fr)_5.5rem_minmax(0,1.5fr)_5.5rem]", empty: "확인할 사람이 없어요." },
+  none: { label: "카톡에 없음", columns: "", grid: "md:grid-cols-[minmax(0,1.3fr)_minmax(0,1.4fr)_5.5rem_13.5rem]", empty: "모두 카톡 친구에 있어요." },
+};
 const PAGE_SIZE = 100;
 const SHOWN_FRIENDS = 30;
 
-const showOf = ({ match }: Person): Exclude<Show, "all" | "today"> => (match.state === "linked" ? "linked" : match.state === "none" ? "none" : "check");
+const showOf = ({ match }: Person): Show => (match.state === "linked" ? "linked" : match.state === "none" ? "none" : "check");
 const dayLabel = (day: string) => `${Number(day.slice(5, 7))}/${Number(day.slice(8))}`;
 
 /** Which friend somebody is: the likely ones first, or any other by search. */
-function FriendSheet({ person, friendNames, taken, onChoose, onClose }: { person: Person; friendNames: string[]; taken: ReadonlySet<string>; onChoose: (kakaoName: string) => void; onClose: () => void }) {
+function FriendSheet({ person, friendNames, taken, onChoose, onFind, onClose }: { person: Person; friendNames: string[]; taken: ReadonlySet<string>; onChoose: (kakaoName: string) => void; /** Looks this one person up in KakaoTalk. */ onFind: (() => void) | null; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const { match } = person;
   const candidates = match.state === "maybe" ? match.candidates : [];
@@ -69,6 +75,11 @@ function FriendSheet({ person, friendNames, taken, onChoose, onClose }: { person
             연결 풀기
           </button>
         )}
+        {match.state !== "linked" && onFind && (
+          <button type="button" className="btn" onClick={onFind}>
+            카톡에서 찾기
+          </button>
+        )}
         <button type="button" className="btn ml-auto" onClick={onClose}>
           닫기
         </button>
@@ -77,11 +88,12 @@ function FriendSheet({ person, friendNames, taken, onChoose, onClose }: { person
   );
 }
 
-export function OfficeView({ people, checks, friendNames, received, problem, finding: findingAtStart, today, writePage }: { people: Person[]; checks: (Omit<QuickCheck, "index"> & { key: string })[]; friendNames: string[]; /** When the list came. */ received: string; problem: string; finding: Finding; today: string; writePage: "/students" | "/compose" }) {
+export function OfficeView({ people, checks, friendNames, received, problem, finding: findingAtStart, result, today, writePage }: { people: Person[]; checks: (Omit<QuickCheck, "index"> & { key: string })[]; friendNames: string[]; /** When the list came. */ received: string; problem: string; finding: Finding; result: FindResult | null; today: string; writePage: "/students" | "/compose" }) {
   const router = useRouter();
   const { pending, notice, setNotice, run } = useAction();
   const { finding, started, close } = useFinding(findingAtStart);
-  const [show, setShow] = useState<Show>("all");
+  const [show, setShow] = useState<Show>(() => (["linked", "check", "none"] as const).find((tab) => people.some((person) => showOf(person) === tab)) ?? "linked");
+  const [onlyToday, setOnlyToday] = useState(false);
   const [wantedKind, setKind] = useState<LeadKind | null>(null);
   const [wantedStatus, setStatus] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -93,10 +105,8 @@ export function OfficeView({ people, checks, friendNames, received, problem, fin
   useSent(() => setSelected(new Set()));
 
   const isToday = (person: Person) => person.rows.some((row) => row.next === today);
-  const count = { all: people.length, linked: 0, check: 0, none: 0, today: people.filter(isToday).length };
-  for (const person of people) count[showOf(person)]++;
+  const todays = people.filter(isToday).length;
   const byKey = new Map(people.map((person) => [person.key, person]));
-  const tied = people.filter((person) => person.auto).length;
 
   // After a new list nobody may have what was chosen: its chip is gone then, so it must not hide everybody.
   const kind = wantedKind !== null && people.some((person) => person.rows.some((row) => row.kind === wantedKind)) ? wantedKind : null;
@@ -106,11 +116,16 @@ export function OfficeView({ people, checks, friendNames, received, problem, fin
   for (const person of inKind) for (const name of new Set(ofKind(person).map((row) => row.status))) statuses.set(name, (statuses.get(name) ?? 0) + 1);
   const status = wantedStatus !== null && statuses.has(wantedStatus) ? wantedStatus : null;
   const wanted = useDeferredValue(query).replace(/\s/g, "").toLowerCase();
-  const shown = inKind
-    .filter((person) => show === "all" || (show === "today" ? isToday(person) : showOf(person) === show))
+  const fitting = inKind
+    .filter((person) => !onlyToday || todays === 0 || isToday(person))
     .filter((person) => !status || ofKind(person).some((row) => row.status === status))
     .filter((person) => !wanted || [person.name, numberOf(person), person.match.state === "linked" ? person.match.kakaoName : ""].some((text) => text.replace(/\s/g, "").toLowerCase().includes(wanted)))
     .sort((a, b) => Number(isToday(b)) - Number(isToday(a))); // stable: otherwise the latest first, as the office sends them
+  const count = { linked: 0, check: 0, none: 0 };
+  for (const person of fitting) count[showOf(person)]++;
+  const shown = fitting.filter((person) => showOf(person) === show);
+  const narrowed = fitting.length < people.length;
+  const tab = TABS[show];
   const linkedNames = useMemo(() => new Set(people.flatMap(({ match }) => (match.state === "linked" ? [match.kakaoName] : []))), [people]);
 
   const picked = people.filter((person) => person.friendId !== null && selected.has(person.friendId));
@@ -135,11 +150,9 @@ export function OfficeView({ people, checks, friendNames, received, problem, fin
     router.push(writePage);
   };
   const chosen = choosing === null ? undefined : people.find((person) => person.key === choosing);
-  const chip = (key: string, label: string, on: boolean, choose: () => void) => (
-    <button key={key} type="button" className="chip" aria-pressed={on} onClick={() => view(choose)}>
-      {label}
-    </button>
-  );
+  const notAgreed = picked.filter((person) => !person.agreed);
+  const tied = shown.filter((person) => person.auto).length;
+  const look = (person: Person) => run(() => findNewFriends(person.key), started);
 
   return (
     <div>
@@ -165,6 +178,14 @@ export function OfficeView({ people, checks, friendNames, received, problem, fin
           friendNames={friendNames}
           taken={new Set([...linkedNames].filter((name) => chosen.match.state !== "linked" || name !== chosen.match.kakaoName))}
           onClose={() => setChoosing(null)}
+          onFind={
+            chosen.last4 && !finding.on && !pending
+              ? () => {
+                  setChoosing(null);
+                  look(chosen);
+                }
+              : null
+          }
           onChoose={(kakaoName) => {
             setChoosing(null);
             if (chosen.friendId !== null) tick([chosen.friendId], false);
@@ -184,91 +205,159 @@ export function OfficeView({ people, checks, friendNames, received, problem, fin
             </Link>
           </section>
         ) : (
-          <>
-          <FindFriendsCard finding={finding} pending={pending} run={run} started={started} close={close} />
-          {checks.length > 0 && (
-            <section className="card flex flex-wrap items-center gap-3 p-5" aria-label="같은 카톡 확인">
-              <div className="mr-auto min-w-0">
-                <p className="text-[17px] font-bold">한 번 봐 주셔야 할 사람이 {checks.length}명 있어요</p>
-                <p className="mt-0.5 text-sm text-muted">카톡 이름에 번호가 없거나 비슷한 친구가 여럿이라 자동으로 연결하지 못했어요.</p>
-              </div>
-              <button type="button" className="btn btn-primary" disabled={pending} onClick={() => (setNotice(null), setChecking(true))}>
-                한꺼번에 확인하기
-              </button>
-            </section>
-          )}
-          </>
+          <FindPanel
+            finding={finding}
+            result={result}
+            people={people}
+            pending={pending}
+            onStop={() => run(stopFinding)}
+            onClose={() => run(closeFindNote, close)}
+            onChoose={setChoosing}
+            onLook={look}
+            onPick={(ids) => {
+              tick(ids, true);
+              view(() => setShow("linked"));
+            }}
+          />
         )}
 
         <section className="card p-5" aria-label="내 담당">
           <div className="flex flex-wrap items-center gap-2">
-            <input className="input max-w-xs" type="search" aria-label="내 담당에서 찾기" placeholder="이름, 번호, 카톡 이름" value={query} onChange={(event) => view(() => setQuery(event.target.value))} />
-            <p className="ml-auto text-sm text-muted">{received}에 받음</p>
+            <p className="mr-auto text-sm text-muted">{received}에 오피스에서 받은 {people.length}명</p>
             <button type="button" className="btn" disabled={pending} onClick={() => run(reloadLeads)}>
-              {pending ? "처리 중…" : "새로 불러오기"}
+              {pending ? "처리 중…" : "오피스 새로고침"}
+            </button>
+            <button type="button" className="btn" disabled={pending || finding.on || friendNames.length === 0} onClick={() => run(() => findNewFriends(), started)}>
+              카톡 새 친구 찾기
             </button>
           </div>
-          <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="카톡 연결 상태">
-            {chip("all", `전체 ${count.all}`, show === "all", () => setShow("all"))}
-            {(count.today > 0 || show === "today") && chip("today", `오늘 연락 ${count.today}`, show === "today", () => setShow("today"))}
-            {chip("linked", `카톡 확인됨 ${count.linked}`, show === "linked", () => setShow("linked"))}
-            {chip("check", `확인 필요 ${count.check}`, show === "check", () => setShow("check"))}
-            {chip("none", `카톡에 없음 ${count.none}`, show === "none", () => setShow("none"))}
-          </div>
-          <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="과정">
-            {chip("every", "모든 과정", kind === null, () => (setKind(null), setStatus(null)))}
-            {(Object.keys(LEAD_KINDS) as LeadKind[]).filter((key) => people.some((person) => person.rows.some((row) => row.kind === key))).map((key) => chip(key, LEAD_KINDS[key], kind === key, () => (setKind(key), setStatus(null))))}
-          </div>
-          <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="상담 상태">
-            {[...statuses].sort((a, b) => b[1] - a[1]).map(([name, number]) => chip(name, `${name} ${number}`, status === name, () => setStatus(status === name ? null : name)))}
+
+          <div className="mt-3 flex gap-6 border-b border-border" role="group" aria-label="카톡 연결 상태">
+            {(Object.keys(TABS) as Show[]).map((key) => (
+              <button key={key} type="button" className="-mb-px flex min-h-12 items-center gap-1.5 border-b-2 border-transparent text-base font-medium text-muted hover:text-foreground aria-pressed:border-foreground aria-pressed:font-bold aria-pressed:text-foreground" aria-pressed={show === key} onClick={() => view(() => setShow(key))}>
+                {TABS[key].label} <span className={key === "check" && count.check > 0 ? "text-accent" : ""}>{count[key]}</span>
+              </button>
+            ))}
           </div>
 
-          {tied > 0 && <p className="mt-3 text-sm text-body">이름과 번호가 같은 {tied}명은 카톡 친구와 자동으로 연결했어요. 다른 사람이면 ‘바꾸기’에서 고쳐 주세요.</p>}
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <input className="input w-60" type="search" aria-label="내 담당에서 찾기" placeholder="이름, 번호, 카톡 이름" value={query} onChange={(event) => view(() => setQuery(event.target.value))} />
+            <select className="input w-auto" aria-label="과정" value={kind ?? ""} onChange={(event) => view(() => (setKind((event.target.value || null) as LeadKind | null), setStatus(null)))}>
+              <option value="">모든 과정</option>
+              {(Object.keys(LEAD_KINDS) as LeadKind[]).filter((key) => people.some((person) => person.rows.some((row) => row.kind === key))).map((key) => (
+                <option key={key} value={key}>
+                  {LEAD_KINDS[key]}
+                </option>
+              ))}
+            </select>
+            <select className="input w-auto" aria-label="상담 상태" value={status ?? ""} onChange={(event) => view(() => setStatus(event.target.value || null))}>
+              <option value="">모든 상담 상태</option>
+              {[...statuses].sort((a, b) => b[1] - a[1]).map(([name, number]) => (
+                <option key={name} value={name}>
+                  {name} ({number})
+                </option>
+              ))}
+            </select>
+            {todays > 0 && (
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 px-2 text-[15px]">
+                <input type="checkbox" className="check" checked={onlyToday} onChange={(event) => view(() => setOnlyToday(event.target.checked))} />
+                오늘 연락할 {todays}명만
+              </label>
+            )}
+          </div>
+
+          {show === "linked" && tied > 0 && <p className="mt-3 text-sm text-muted">이름과 번호가 같은 {tied}명은 자동으로 연결했어요. 다른 사람이면 ‘바꾸기’를 눌러 주세요.</p>}
+          {show === "check" && checks.length > 0 && (
+            <div className="mt-4 flex flex-wrap items-center gap-3 rounded-2xl bg-accent-soft px-4 py-3">
+              <p className="mr-auto min-w-0 flex-1 basis-72 text-[15px]">비슷한 카톡 친구가 있어요. 같은 사람이 맞는지 골라 주세요.</p>
+              <button type="button" className="btn btn-primary" disabled={pending} onClick={() => (setNotice(null), setChecking(true))}>
+                {checks.length}명 한꺼번에 확인
+              </button>
+            </div>
+          )}
+          {show === "none" && count.none > 0 && friendNames.length > 0 && <p className="mt-4 rounded-2xl bg-fill px-4 py-3 text-[15px] text-body">카톡에 친구로 추가한 뒤 위의 ‘카톡 새 친구 찾기’를 누르면, 최근 담당 20명을 한 번에 찾아 연결해요.</p>}
+
           <PickedOutside people={outside.map(({ friendId, name }) => ({ id: friendId!, name }))} onRemove={(ids) => tick(ids, false)} />
-          <label className="mt-4 flex min-h-11 items-center gap-3 border-b border-border px-2 text-[15px]">
-            <input type="checkbox" className="check" checked={allTicked} disabled={selectable.length === 0} onChange={() => tick(selectable.map((person) => person.friendId!), !allTicked)} />
-            이 목록에서 카톡이 확인된 {selectable.length}명 모두 선택
-          </label>
+
+          {shown.length > 0 && (
+            <div className={`mt-3 grid min-h-11 items-center gap-x-4 border-b border-border px-2 text-sm text-muted ${tab.grid}`}>
+              {show === "linked" ? (
+                <label className="flex min-h-11 cursor-pointer items-center gap-3">
+                  <input type="checkbox" className="check" checked={allTicked} disabled={selectable.length === 0} onChange={() => tick(selectable.map((person) => person.friendId!), !allTicked)} />
+                  {selectable.length}명 모두 선택
+                </label>
+              ) : (
+                <span>이름</span>
+              )}
+              <span className="hidden md:block">과정과 상담 상태</span>
+              <span className="hidden md:block">연락 예정</span>
+              <span className="hidden md:block">{tab.columns}</span>
+            </div>
+          )}
           <ul>
             {shown.slice(0, visible).map((person) => {
               const { match } = person;
               const next = person.rows.flatMap((row) => row.next ?? []).sort();
               const plan = next.find((day) => day >= today) ?? next.at(-1);
+              const name = (
+                <span className="min-w-0">
+                  <b className="text-base">{person.name}</b> <span className="text-sm whitespace-nowrap text-muted">{numberOf(person)}</span>
+                  {person.busy && <span className="block text-sm text-warn">{person.busy}</span>}
+                </span>
+              );
               return (
-                <li key={person.key} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border px-2 py-3">
-                  <label className="flex min-w-0 flex-1 basis-72 items-center gap-3">
-                    <input type="checkbox" className="check" disabled={person.friendId === null} checked={person.friendId !== null && selected.has(person.friendId)} onChange={(event) => tick([person.friendId!], event.target.checked)} />
-                    <span className="min-w-0">
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        <b className="text-base">{person.name}</b>
-                        {person.last4 && <span className="text-sm text-muted">{numberOf(person)}</span>}
-                        {plan && <span className={`tag ${plan === today ? "bg-accent text-white" : "bg-fill text-body"}`}>{plan === today ? "오늘 연락" : plan < today ? `${dayLabel(plan)} 연락일 지남` : `${dayLabel(plan)} 연락`}</span>}
-                        {person.busy && <span className="tag bg-warn-soft text-warn">{person.busy}</span>}
-                        {!person.agreed && <span className="tag bg-fill text-muted">광고 수신 동의 기록 없음</span>}
+                <li key={person.key} className={`grid items-center gap-x-4 gap-y-1 border-b border-border px-2 py-3 text-[15px] ${tab.grid}`}>
+                  {show === "linked" ? (
+                    <label className="flex min-w-0 cursor-pointer items-center gap-3">
+                      <input type="checkbox" className="check" disabled={person.friendId === null} checked={person.friendId !== null && selected.has(person.friendId)} onChange={(event) => tick([person.friendId!], event.target.checked)} />
+                      {name}
+                    </label>
+                  ) : (
+                    name
+                  )}
+                  <span className="min-w-0 break-keep text-body">
+                    {person.rows.map((row) => (
+                      <span key={row.id} className="block">
+                        {LEAD_KINDS[row.kind]} <span className="text-muted">{row.status}</span>
                       </span>
-                      <span className="mt-0.5 block text-sm text-body">{person.rows.map((row) => `${LEAD_KINDS[row.kind]} ${row.status}`).join(" · ")}</span>
-                    </span>
-                  </label>
-                  <span className="flex min-w-0 items-center gap-2">
-                    {match.state === "linked" ? (
-                      <span className="truncate text-sm text-ok">✓ {match.kakaoName}</span>
-                    ) : (
-                      <span className="text-sm text-muted">{match.state !== "maybe" ? "카톡에 없음" : match.lost ? "연결을 다시 확인해 주세요" : `비슷한 친구 ${match.candidates.length}명`}</span>
-                    )}
-                    {match.state !== "linked" && person.last4 && friendNames.length > 0 && (
-                      <button type="button" className="btn min-h-9 px-3 text-sm" aria-label={`${person.name} 카톡에서 찾기`} disabled={pending || finding.on} onClick={() => run(() => findNewFriends(person.key), started)}>
-                        카톡에서 찾기
-                      </button>
-                    )}
-                    <button type="button" className="btn min-h-9 px-3 text-sm" aria-label={`${person.name} 카톡 친구 ${match.state === "linked" ? "바꾸기" : "고르기"}`} disabled={pending || friendNames.length === 0} onClick={() => setChoosing(person.key)}>
-                      {match.state === "linked" ? "바꾸기" : match.state === "maybe" ? "확인하기" : "직접 고르기"}
-                    </button>
+                    ))}
                   </span>
+                  <span className={`text-sm ${plan === today ? "font-bold text-accent" : "text-muted"}`}>{!plan ? "" : plan === today ? "오늘" : plan < today ? `${dayLabel(plan)} 지남` : dayLabel(plan)}</span>
+                  {show !== "none" && (
+                    <span className="min-w-0 break-words text-body">
+                      <span className="text-sm text-muted md:hidden">{tab.columns}: </span>
+                      {match.state === "linked" ? match.kakaoName : match.state === "maybe" && (match.lost ? "연결이 끊겼어요. 다시 골라 주세요" : `${match.candidates[0]?.kakaoName ?? ""}${match.candidates.length > 1 ? ` 외 ${match.candidates.length - 1}명` : ""}`)}
+                    </span>
+                  )}
+                  {show === "linked" ? (
+                    <button type="button" className="min-h-9 w-fit text-sm text-muted underline-offset-2 hover:underline disabled:opacity-40 md:ml-auto" aria-label={`${person.name} 카톡 친구 바꾸기`} disabled={pending || friendNames.length === 0} onClick={() => setChoosing(person.key)}>
+                      바꾸기
+                    </button>
+                  ) : show === "check" ? (
+                    <button type="button" className="btn min-h-9 w-fit px-3 text-sm md:ml-auto" aria-label={`${person.name} 카톡 친구 확인하기`} disabled={pending || friendNames.length === 0} onClick={() => setChoosing(person.key)}>
+                      확인하기
+                    </button>
+                  ) : (
+                    <span className="flex items-center gap-4 md:justify-end">
+                      <button type="button" className="min-h-9 text-sm text-muted underline-offset-2 hover:underline disabled:opacity-40" aria-label={`${person.name} 카톡 친구 직접 고르기`} disabled={pending || friendNames.length === 0} onClick={() => setChoosing(person.key)}>
+                        직접 고르기
+                      </button>
+                      {person.last4 && friendNames.length > 0 && (
+                        <button type="button" className="btn min-h-9 px-3 text-sm" aria-label={`${person.name} 카톡에서 찾기`} disabled={pending || finding.on} onClick={() => look(person)}>
+                          카톡에서 찾기
+                        </button>
+                      )}
+                    </span>
+                  )}
                 </li>
               );
             })}
           </ul>
-          {shown.length === 0 && <p className="py-10 text-center text-[15px] text-muted">{people.length === 0 ? "오피스 워크스페이스에 내 담당이 없어요." : "여기에 맞는 사람이 없어요."}</p>}
+          {shown.length === 0 && (
+            <p className="py-10 text-center text-[15px] text-muted">
+              {people.length === 0 ? "오피스 워크스페이스에 내 담당이 없어요." : !narrowed ? tab.empty : fitting.length === 0 ? "여기에 맞는 사람이 없어요." : `이 탭에는 없어요. ${(Object.keys(TABS) as Show[]).filter((key) => count[key] > 0).map((key) => `‘${TABS[key].label}’에 ${count[key]}명`).join(", ")} 있어요.`}
+            </p>
+          )}
           {shown.length > visible && (
             <button type="button" className="btn mt-4 w-full" onClick={() => setVisible((current) => current + PAGE_SIZE)}>
               더 보기 ({shown.length - visible}명 남음)
@@ -278,6 +367,14 @@ export function OfficeView({ people, checks, friendNames, received, problem, fin
 
         {picked.length > 0 && (
           <div className="sticky bottom-4 z-10">
+            {notAgreed.length > 0 && (
+              <p className="mx-auto mb-2 flex w-fit flex-wrap items-center gap-x-3 rounded-2xl bg-warn-soft px-4 py-2 text-sm text-warn shadow-lg">
+                이 중 {notAgreed.length}명은 광고 수신 동의 기록이 없어요. 광고라면 빼고 보내 주세요.
+                <button type="button" className="font-bold underline underline-offset-2" onClick={() => tick(notAgreed.map((person) => person.friendId!), false)}>
+                  {notAgreed.length}명 빼기
+                </button>
+              </p>
+            )}
             <button type="button" className="btn btn-primary btn-big shadow-lg" onClick={write}>
               고른 {picked.length}명에게 카톡 쓰기
             </button>

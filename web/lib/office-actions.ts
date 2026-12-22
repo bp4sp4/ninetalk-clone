@@ -68,5 +68,6 @@ export async function stopFinding(): Promise<ActionResult> {
 export async function closeFindNote(): Promise<ActionResult> {
   await requireUser();
   clearFind();
+  refresh();
   return { ok: true };
 }

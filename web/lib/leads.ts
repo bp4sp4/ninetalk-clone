@@ -51,6 +51,8 @@ export const ALIKE: Record<Alike, string> = {
   near: "번호는 같은데 이름이 조금 달라요",
   family: "가족이거나 소개한 사람일 수 있어요",
 };
+/** What a search for new friends came to. rowId: any row of that person in the office's list. */
+export type FindResult = { found: { rowId: string; name: string; kakaoName: string }[]; /** Friends here already whose name and number fit, but nobody tied them. */ there: { rowId: string; name: string }[]; missed: { rowId: string; name: string }[]; /** Friends' names that are not sure enough to add. */ doubtful: string[]; /** Found, but their names could not be read at all. */ unreadable: number };
 export type Candidate = { kakaoName: string; alike: Alike };
 
 /** linked: tied to that friend. sure: name and number are the same and nobody else it could be, so it is tied by itself (linkSure). maybe: a person has to look. */

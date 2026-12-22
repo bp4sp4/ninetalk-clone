@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { PageHeader, PanelSkeleton } from "@/components/page-header";
-import { findNow } from "@/lib/auto/find";
+import { findNow, findResult } from "@/lib/auto/find";
 import { localDate } from "@/lib/auto/schedule";
 import { getFriends } from "@/lib/data";
 import { quickChecks } from "@/lib/leads";
@@ -31,6 +31,7 @@ async function OfficePanel() {
       received={`${localDate(received) === today ? "" : `${received.getMonth() + 1}/${received.getDate()} `}${received.toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" })}`}
       problem={leadsProblem()}
       finding={findNow()}
+      result={findResult()}
       today={today}
       writePage={currentSnapshot() ? "/students" : "/compose"}
     />
@@ -40,7 +41,7 @@ async function OfficePanel() {
 export default function OfficePage() {
   return (
     <>
-      <PageHeader title="오피스" description="오피스 워크스페이스의 ‘내 담당’입니다. 카톡 친구와 같은 사람인지 확인하면 바로 카톡을 쓸 수 있어요." />
+      <PageHeader title="오피스" description="오피스의 ‘내 담당’을 카톡 친구와 이어서, 골라서 바로 카톡을 보내요." />
       <Suspense fallback={<PanelSkeleton />}>
         <OfficePanel />
       </Suspense>
