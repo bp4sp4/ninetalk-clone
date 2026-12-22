@@ -189,7 +189,8 @@ sealed class SendService
         // earlier job are removed first (they can hold customers' files).
         var filesDir = Path.Combine(FilesRoot, $"files-{Environment.ProcessId}-{DateTime.Now.Ticks}");
         var filePaths = new List<string>();
-        var photoPaths = new List<string>(); // the new KakaoTalk takes photos through its file window, too
+        // The new KakaoTalk takes photos through its file window, too; the old one when there are several (one bundle).
+        var photoPaths = new List<string>();
         try
         {
             RemoveFileFolders();
@@ -201,11 +202,12 @@ sealed class SendService
                 File.WriteAllBytes(filePath, attachments.Files[n].Data);
                 filePaths.Add(filePath);
             }
-            for (int n = 0; qt is not null && n < attachments.Images.Count; n++)
+            for (int n = 0; (qt is not null || attachments.Images.Count > 1) && n < attachments.Images.Count; n++)
             {
-                var dir = Path.Combine(filesDir, $"photo{n + 1}");
+                // All in one folder: a file window takes several files only from the same one. 01, 02: also in order by name.
+                var dir = Path.Combine(filesDir, "photos");
                 Directory.CreateDirectory(dir);
-                var photoPath = Path.Combine(dir, $"사진{n + 1}{ImageExtension(attachments.Images[n])}");
+                var photoPath = Path.Combine(dir, $"사진{n + 1:D2}{ImageExtension(attachments.Images[n])}");
                 File.WriteAllBytes(photoPath, attachments.Images[n]);
                 photoPaths.Add(photoPath);
             }
@@ -235,7 +237,7 @@ sealed class SendService
                     {
                         error = qt is not null ? await qt.SendOneAsync(r.Name, r.ByName, r.Texts, photoPaths,
                             filePaths, attachments.ImageFirst, dryRun)
-                            : await KakaoSender.SendOneAsync(kakao, r.Name, r.ByName, r.Texts, attachments.Images,
+                            : await KakaoSender.SendOneAsync(kakao, r.Name, r.ByName, r.Texts, attachments.Images, photoPaths,
                             filePaths, attachments.ImageFirst, dryRun, job, ct);
                     }
                     // Only while searching or before the first message: later waits are not canceled.

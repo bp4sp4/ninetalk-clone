@@ -2,11 +2,12 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { PageHeader, PanelSkeleton } from "@/components/page-header";
 import { getFriends, getGroups } from "@/lib/data";
+import { currentSnapshot } from "@/lib/students";
 import { FriendsManager } from "./friends-manager";
 
 async function FriendsPanel() {
   const [friends, groups] = await Promise.all([getFriends(), getGroups()]);
-  return <FriendsManager friends={friends} groups={groups} />;
+  return <FriendsManager friends={friends} groups={groups} writePage={currentSnapshot() ? "/students" : "/compose"} />;
 }
 
 export default function FriendsPage() {

@@ -16,6 +16,20 @@ const BLOCKED_EXTENSIONS = new Set(["exe", "msi", "bat", "cmd", "com", "scr", "p
 
 export const isImageType = (mime: string) => IMAGE_TYPES.has(mime);
 
+/** Photos go out before other files (lib/jobs.ts): this is the order they are sent in. */
+export function inSendOrder<T>(items: T[], isImage: (item: T) => boolean): T[] {
+  return [...items.filter(isImage), ...items.filter((item) => !isImage(item))];
+}
+
+/** One place up (-1) or down (1) among its own kind, in send order; null where it cannot go. */
+export function moved<T>(items: T[], index: number, by: -1 | 1, isImage: (item: T) => boolean): T[] | null {
+  const to = index + by;
+  if (to < 0 || to >= items.length || isImage(items[to]) !== isImage(items[index])) return null;
+  const next = [...items];
+  [next[index], next[to]] = [next[to], next[index]];
+  return next;
+}
+
 /** Why a file cannot be attached, or null when it can. */
 export function attachmentProblem(file: { name: string; type: string; size: number }): string | null {
   const extension = file.name.split(".").pop()?.toLowerCase() ?? "";

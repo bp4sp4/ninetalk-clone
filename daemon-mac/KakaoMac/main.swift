@@ -10,6 +10,8 @@
 // send button is enabled, pastes each image and file and cancels KakaoTalk's image / file sheet, then clears up
 // and closes the chat. Nothing is sent. <text> may be empty when there are images or files.
 // Images go first, then files; --image-first puts both before the text.
+// --stop-file: once that file exists no further message, image or file starts: {"result": "stopped"} when nothing went
+// out yet, else partial_sent with detail "stopped".
 // Every command puts KakaoTalk back the way it was (tab, main window open/closed, frontmost app).
 
 import AppKit
@@ -320,7 +322,7 @@ func friendListFocusProblem(_ kakao: Kakao, _ main: AXUIElement, _ outline: AXUI
     return "element"
 }
 
-func send(name rawName: String, texts rawTexts: [String], images: [String], files: [String], imageFirst: Bool, really: Bool) -> Never {
+func send(name rawName: String, texts rawTexts: [String], images: [String], files: [String], imageFirst: Bool, really: Bool, stopFile: String?) -> Never {
     let name = norm(rawName)
     // A text of only spaces is no text (the dashboard checks the same with trim).
     let texts = rawTexts.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -495,11 +497,18 @@ func send(name rawName: String, texts rawTexts: [String], images: [String], file
         allConfirmed = allConfirmed && confirmed
     }
 
-    func sendImage(_ image: NSImage) {
+    func sendImage(_ image: NSImage) { _ = sendImages([image]) }
+
+    /// Several images in one paste arrive as one bundle (seen on 26.8: three pictures, one message row). KakaoTalk
+    /// then asks with its "파일 전송" sheet ("3개 전송") instead of the image sheet. False: that sheet did not come,
+    /// nothing went out and nothing is left open, so they can still be sent one by one.
+    func sendImages(_ images: [NSImage]) -> Bool {
+        let bundle = images.count > 1
+        let findSheet = { bundle ? bundleSheet(chat, images.count) : imageSheet(chat) }
         refreshParts()
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        guard pasteboard.writeObjects([image]) else { stepFailed("clipboard_failed") }
+        guard pasteboard.writeObjects(images) else { stepFailed("clipboard_failed") }
         clipboard?.ourChangeCount = pasteboard.changeCount
         // Cmd+V goes to KakaoTalk's key window: it must be this chat with its input box focused.
         set(parts.input, kAXFocusedAttribute, kCFBooleanTrue)
@@ -511,6 +520,7 @@ func send(name rawName: String, texts rawTexts: [String], images: [String], file
         guard focused != nil else { stepFailed("focus_failed:image") }
         let rowsBefore = rowCount(parts.messages)
         let imagesBefore = imageOnlyRows(parts.messages).count
+        let bundlesBefore = bundle ? bundleRows(parts.messages, images.count).count : 0
         if debugEnabled { debug("before image: " + lastRowsShape(parts.messages, 3)) }
         // From the paste on, a termination cancels this chat's image sheet even before we have found it.
         activeChat = chat
@@ -518,30 +528,49 @@ func send(name rawName: String, texts rawTexts: [String], images: [String], file
         sheetsBeforePaste = allSheets()
         postKey(kakao.app.processIdentifier, 9 /* V */, .maskCommand)
         // KakaoTalk shows an image sheet: preview, caption box, 취소 / 전송.
-        guard let sheet = waitFor(ms: 4000, { imageSheet(chat) }) else {
+        guard let sheet = waitFor(ms: bundle ? 8000 : 4000, findSheet) else {
             if !str(parts.input, kAXValueAttribute).isEmpty { clearInput(parts.input) }
+            if bundle {
+                cancelLateSheets()
+                if waitFor(ms: 3000, { attachSheet(chat) == nil ? true : nil }) != nil, str(parts.input, kAXValueAttribute).isEmpty { return false }
+            }
             // A sheet that shows up late, or in another chat (focus moved at the last moment), must not stay there
             // for someone to send by pressing Return: finish() cancels any new one.
             stepFailed("image_sheet_not_shown")
         }
         sheetsBeforePaste = nil
         activeSheet = sheet
-        guard let button = sheetButton(sheet, really ? "전송" : "취소") else {
+        guard let button = sheetButton(sheet, !really ? "취소" : bundle ? "\(images.count)개 전송" : "전송") else {
             if let cancel = sheetButton(sheet, "취소") { press(cancel) }
             stepFailed("image_button_not_found")
         }
         // As with the text, the press may report an error although it worked: the sheet closing is what counts.
         press(button)
-        guard waitFor(ms: 8000, { imageSheet(chat) == nil ? true : nil }) != nil else {
+        guard waitFor(ms: 8000 + (images.count - 1) * 500, { findSheet() == nil ? true : nil }) != nil else {
             // Still open: nothing was sent from it. Cancel so the image does not stay queued in the chat.
             if let cancel = sheetButton(sheet, "취소") { press(cancel) }
+            // Many images keep KakaoTalk busy: the sheet may close late and have sent them all the same.
+            if bundle && really { failed("unknown_result", "image_sheet_stuck") }
             stepFailed("image_sheet_stuck")
         }
         // Closed: from here a termination must not press anything in this chat (the image is on its way).
         activeSheet = nil
         activeChat = nil
-        if !really { return }
+        if !really { return true }
         sentSteps += 1
+        if bundle {
+            // One row with all its images; the 공유 button on it says the upload is done, as for a single image. The row
+            // can come with an empty one below it, so the newest rows are searched, not only the last.
+            let messages = { chatParts(chat)?.messages ?? parts.messages }
+            let appeared = waitFor(ms: 8000, step: 200) { rowCount(messages()) > rowsBefore ? true : nil } ?? false
+            let uploaded = appeared && (waitFor(ms: min(90000, 30000 + images.count * 5000), step: 300) {
+                bundleRows(messages(), images.count, addedSince: rowsBefore).count > bundlesBefore ? true : nil
+            } ?? false)
+            if debugEnabled { debug("after bundle: " + lastRowsShape(messages(), 3)) }
+            debug("bundle of \(images.count) appeared=\(appeared) uploaded=\(uploaded)")
+            allConfirmed = allConfirmed && uploaded
+            return true
+        }
         // The image row appears at once, but the upload is only done when it gets its time label and a 공유
         // button, like a sent text. Moving on (or closing the chat) earlier makes KakaoTalk ask "닫으시면 ...
         // 보내지지 않습니다" and can drop the image.
@@ -556,6 +585,7 @@ func send(name rawName: String, texts rawTexts: [String], images: [String], file
         if debugEnabled { debug("after image: " + lastRowsShape(parts.messages, 3)) }
         debug("image appeared=\(appeared) uploaded=\(uploaded) after \(Int(Date().timeIntervalSince(uploadStart) * 1000))ms")
         allConfirmed = allConfirmed && uploaded
+        return true
     }
 
     /// One file: its URL goes on the clipboard, Cmd+V in the input box, and KakaoTalk shows a "파일 전송" sheet
@@ -630,13 +660,34 @@ func send(name rawName: String, texts rawTexts: [String], images: [String], file
         allConfirmed = allConfirmed && uploaded
     }
 
+    // Stop pressed in the app (server.mjs writes the file): no further step starts. Nothing out yet: this person
+    // is left for later; some of it out: partial_sent, so it is never sent whole again.
+    func stopIfAsked() {
+        guard let stopFile, FileManager.default.fileExists(atPath: stopFile) else { return }
+        if sentSteps == 0 { finish(["result": "stopped"]) }
+        failed("partial_sent", "stopped")
+    }
     let imageSteps = loaded.compactMap { $0 }
     func sendAttachments() {
-        imageSteps.forEach(sendImage)
-        files.forEach(sendFile)
+        // 30: the most KakaoTalk puts in one bundle.
+        for start in stride(from: 0, to: imageSteps.count, by: 30) {
+            let group = Array(imageSteps[start..<min(start + 30, imageSteps.count)])
+            stopIfAsked()
+            if group.count > 1, sendImages(group) { continue }
+            group.forEach { image in
+                stopIfAsked()
+                // The bundle's sheet, come up after all: never beside the same photos sent one by one.
+                if group.count > 1, let late = bundleSheet(chat, group.count) {
+                    if let cancel = sheetButton(late, "취소") { press(cancel) }
+                    if waitFor(ms: 3000, { bundleSheet(chat, group.count) == nil ? true : nil }) == nil { stepFailed("image_sheet_stuck") }
+                }
+                sendImage(image)
+            }
+        }
+        files.forEach { stopIfAsked(); sendFile($0) }
     }
     func sendTexts() {
-        texts.forEach(sendText)
+        texts.forEach { stopIfAsked(); sendText($0) }
     }
     if imageFirst {
         sendAttachments()
@@ -716,6 +767,11 @@ func postKey(_ pid: pid_t, _ code: CGKeyCode, _ flags: CGEventFlags) {
 /// KakaoTalk's "send image" sheet on a chat window (it has both 취소 and 전송 buttons).
 func imageSheet(_ chat: AXUIElement) -> AXUIElement? {
     children(chat).first { role($0) == "AXSheet" && sheetButton($0, "전송") != nil && sheetButton($0, "취소") != nil }
+}
+
+/// The sheet for several images pasted at once: 취소 and "3개 전송".
+func bundleSheet(_ chat: AXUIElement, _ count: Int) -> AXUIElement? {
+    children(chat).first { role($0) == "AXSheet" && sheetButton($0, "\(count)개 전송") != nil && sheetButton($0, "취소") != nil }
 }
 
 /// KakaoTalk's "파일 전송" sheet for one pasted file: a 취소 and a "1개 전송" button.
@@ -829,6 +885,13 @@ func imageOnlyRows(_ table: AXUIElement?, addedSince before: Int? = nil) -> [AXU
         !descendants(row, maxDepth: 4) { role($0) == "AXImage" }.isEmpty && rowTexts(row).allSatisfy { $0.isEmpty }
     }
 }
+/// A bundle of at least `count` images whose upload is done (26.8: three AXImage and one 공유 button in one row). A big
+/// bundle may not list every image, so from 3 on the 공유 button and several images are enough.
+func bundleRows(_ table: AXUIElement?, _ count: Int, addedSince before: Int? = nil) -> [AXUIElement] {
+    imageOnlyRows(table, addedSince: before).filter { row in
+        descendants(row, maxDepth: 4) { role($0) == "AXImage" }.count >= min(count, 3) && imageRowUploaded(row)
+    }
+}
 /// A file message whose upload is done: its row has 공유 and 열기 / "Finder에서 보기" buttons (26.8).
 /// (Checked on a sent file only; how the row looks during an upload has not been seen.)
 func sentFileRows(_ table: AXUIElement?, addedSince before: Int? = nil) -> [AXUIElement] {
@@ -862,6 +925,7 @@ case "send" where args.count >= 3:
     var files: [String] = []
     var imageFirst = false
     var really = false
+    var stopFile: String?
     var rest = Array(args.dropFirst(3))
     while !rest.isEmpty {
         let flag = rest.removeFirst()
@@ -871,13 +935,14 @@ case "send" where args.count >= 3:
         case "--text" where !rest.isEmpty: texts.append(rest.removeFirst())
         case "--image" where !rest.isEmpty: images.append(rest.removeFirst())
         case "--file" where !rest.isEmpty: files.append(rest.removeFirst())
+        case "--stop-file" where !rest.isEmpty: stopFile = rest.removeFirst()
         default:
             FileHandle.standardError.write("unknown option \(flag)\n".data(using: .utf8)!)
             exit(2)
         }
     }
-    send(name: args[1], texts: texts, images: images, files: files, imageFirst: imageFirst, really: really)
+    send(name: args[1], texts: texts, images: images, files: files, imageFirst: imageFirst, really: really, stopFile: stopFile)
 default:
-    FileHandle.standardError.write("usage: kakao-mac status | friends | send <name> <text> [--text <another message>]... [--image <path>]... [--file <path>]... [--image-first] [--send]\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: kakao-mac status | friends | send <name> <text> [--text <another message>]... [--image <path>]... [--file <path>]... [--image-first] [--stop-file <path>] [--send]\n".data(using: .utf8)!)
     exit(2)
 }

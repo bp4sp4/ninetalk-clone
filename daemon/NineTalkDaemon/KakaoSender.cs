@@ -37,7 +37,7 @@ static class KakaoSender
     /// part has gone out a later failure is "partial_sent", so the dashboard does not send it all again.
     /// </summary>
     public static async Task<string?> SendOneAsync(KakaoWindow kakao, string name, bool byName, IReadOnlyList<string> texts, IReadOnlyList<byte[]> images,
-        IReadOnlyList<string> filePaths, bool imageFirst, bool dryRun, SendSession job, CancellationToken ct)
+        IReadOnlyList<string> photoPaths, IReadOnlyList<string> filePaths, bool imageFirst, bool dryRun, SendSession job, CancellationToken ct)
     {
         var log = job.Log;
         job.User.Remember(kakao.ProcessId, kakao.Main);
@@ -154,7 +154,7 @@ static class KakaoSender
                     + string.Join(", ", Native.ChildWindows(chat).Select(h => Native.ClassName(h)).Distinct()));
                 if (!KakaoNames.Fits(title, name, byName))
                 {
-                    log($"  채팅방 제목이 이름과 다름 (제목 {title.Length}자, 이름 {name.Length}자)");
+                    log($"  채팅방 제목이 이름과 다름 (제목 {title.Length}자, 이름 {name.Length}자, {KakaoNames.Difference(title, name)})");
                     // It may be a chat the user opened meanwhile: not closed on what they are writing.
                     if (openedByUs && MessageInput(chat) is var box && box != IntPtr.Zero && Native.TextLength(box) > 0
                         && SendButtonLit(chat) != false) // the length alone may be of what was sent last
@@ -310,8 +310,14 @@ static class KakaoSender
                     return Failed("전송 버튼을 누른 뒤에도 버튼이 활성 상태로 남음");
                 }
 
-                // Images first (each pasted on its own), then files (each through KakaoTalk's file window).
-                var pastes = images.Select(ImagePaste).Concat(filePaths.Select(FileItem)).ToList();
+                // Images first (one pasted on its own, several as a bundle through KakaoTalk's file window), then files
+                // (each through that window).
+                var photos = photoPaths.Count > 1 && !job.PhotosOneByOne
+                    ? photoPaths.Chunk(SendSession.BundleMax).SelectMany((group, at) => group.Length > 1
+                        ? new[] { PhotoBundle(group, images.Skip(at * SendSession.BundleMax).Take(group.Length).ToList()) }
+                        : new[] { ImagePaste(images[at * SendSession.BundleMax]) })
+                    : images.Select(ImagePaste);
+                var pastes = photos.Concat(filePaths.Select(FileItem)).ToList();
                 var steps = new List<Func<Task<string?>>>();
                 var textSteps = texts.Select(text => (Func<Task<string?>>)(() => TextStep(text)));
                 if (!imageFirst) steps.AddRange(textSteps);
@@ -319,30 +325,46 @@ static class KakaoSender
                 {
                     var item = pastes[n];
                     var label = $"{item.What} {pastes.Take(n + 1).Count(p => p.What == item.What)}";
-                    steps.Add(async () =>
+                    steps.Add(() => AttachStep(item, label));
+                }
+                async Task<string?> AttachStep(Pasted item, string label)
+                {
+                    // A bundle an earlier try could not send: straight to one by one.
+                    bool skip = item.OneByOne is not null && job.PhotosOneByOne;
+                    var (problem, unsure) = skip ? ("묶어 보내지 못한 PC", false)
+                        : item.FilePaths is null
+                        ? await SendPastedAsync(kakao, chat, input, item, dryRun, job)
+                        : await SendFileAsync(kakao, chat, input, item, dryRun, job);
+                    await job.User.GiveBackAsync();
+                    if (problem is not null && !unsure && item.OneByOne is not null)
                     {
-                        var (problem, unsure) = item.FilePath is null
-                            ? await SendPastedAsync(kakao, chat, input, item, dryRun, job)
-                            : await SendFileAsync(kakao, chat, input, item, dryRun, job);
-                        await job.User.GiveBackAsync();
-                        if (problem is not null && unsure)
+                        // Nothing went out: the same photos, each pasted on its own.
+                        log($"  {label}: {problem} → 한 장씩 보냄");
+                        job.PhotosOneByOne = true;
+                        for (int one = 0; one < item.OneByOne.Count; one++)
                         {
-                            // Whether it went out is unknown (a window left over, or a file with no window):
-                            // it must not be offered for sending again.
-                            log($"  {label}: {problem} (보냈는지 알 수 없음)");
-                            keepOpen = true; // closing the chat would drop what may be on its way
-                            return "unknown_result";
+                            if (!await job.PauseAsync(one > 0 ? pause : 0)) return sentSteps > 0 ? "partial_sent" : Stopped;
+                            if (await AttachStep(ImagePaste(item.OneByOne[one]), $"{label}의 {one + 1}번째") is string failed) return failed;
                         }
-                        // A file step fails the same way for everyone (the window is the same each time):
-                        // "_stop" tells the job to stop instead of sending everyone the text without the file.
-                        if (problem is not null) return Failed($"{label}: {problem}") + (item.FilePath is not null ? StopSuffix : "");
-                        if (dryRun) return null;
-                        sentSteps++;
-                        uploading = job.Uploads.Uploading(item.Size, item.MaxUploadWaitMs, uploading);
-                        pause = SendSession.NextStepMs(item.Size);
-                        log($"  {label} 보냄 (올라가는 동안 채팅창을 {(uploading - DateTime.Now).TotalSeconds:F0}초 열어 둠)");
                         return null;
-                    });
+                    }
+                    if (problem is not null && unsure)
+                    {
+                        // Whether it went out is unknown (a window left over, or a file with no window):
+                        // it must not be offered for sending again.
+                        log($"  {label}: {problem} (보냈는지 알 수 없음)");
+                        keepOpen = true; // closing the chat would drop what may be on its way
+                        return "unknown_result";
+                    }
+                    // A file step fails the same way for everyone (the window is the same each time):
+                    // "_stop" tells the job to stop instead of sending everyone the text without the file.
+                    if (problem is not null) return Failed($"{label}: {problem}") + (item.FilePaths is not null ? StopSuffix : "");
+                    if (dryRun) return null;
+                    sentSteps++;
+                    uploading = job.Uploads.Uploading(item.Size, item.MaxUploadWaitMs, uploading);
+                    pause = SendSession.NextStepMs(item.Size);
+                    log($"  {label} 보냄 (올라가는 동안 채팅창을 {(uploading - DateTime.Now).TotalSeconds:F0}초 열어 둠)");
+                    return null;
                 }
                 if (imageFirst) steps.AddRange(textSteps);
                 try
@@ -517,11 +539,17 @@ static class KakaoSender
     /// <summary>The user stopped the job before anything went out to this person: no result, they stay waiting. Never leaves SendService.</summary>
     public const string Stopped = "stopped";
 
-    /// <summary>One thing to send besides the text: an image (pasted) or a file (FilePath, through the file window).</summary>
-    sealed record Pasted(string What, Func<ClipboardImage, bool>? Put, long Size, int MaxUploadWaitMs, string? FilePath);
+    /// <summary>
+    /// One thing to send besides the text: an image (pasted), or a file or several photos (FilePaths, through the file
+    /// window). OneByOne: the photos of a bundle, to paste each when the bundle cannot be sent.
+    /// </summary>
+    sealed record Pasted(string What, Func<ClipboardImage, bool>? Put, long Size, int MaxUploadWaitMs, IReadOnlyList<string>? FilePaths,
+        IReadOnlyList<byte[]>? OneByOne = null);
 
     static Pasted ImagePaste(byte[] image) => new("이미지", clipboard => clipboard.Put(image), image.Length, 60000, null);
-    static Pasted FileItem(string path) => new("파일", null, new FileInfo(path).Length, 120000, path);
+    static Pasted FileItem(string path) => new("파일", null, new FileInfo(path).Length, 120000, new[] { path });
+    static Pasted PhotoBundle(IReadOnlyList<string> paths, IReadOnlyList<byte[]> images) =>
+        new("사진 묶음", null, images.Sum(image => (long)image.Length), 60000 * images.Count, paths, images);
 
     /// <summary>
     /// Pastes one image into the chat and sends it from the window KakaoTalk shows for it. Returns null when it
@@ -623,7 +651,7 @@ static class KakaoSender
     }
 
     /// <summary>
-    /// Sends one file through KakaoTalk's own file window: Ctrl+T in a chat opens a standard Windows "열기"
+    /// Sends one file, or several photos at once, through KakaoTalk's own file window: Ctrl+T in a chat opens a standard Windows "열기"
     /// dialog owned by the chat (KakaoTalk 26.8, 2026-11-24: #32770, 파일 이름 box = Edit in combo 1148,
     /// 열기 = button 1). The file's full path goes into the 파일 이름 box and 열기 is pressed, all by window
     /// messages, so nothing depends on where the dialog sits or which folder it shows. Dry-run fills the box
@@ -637,7 +665,8 @@ static class KakaoSender
         bool dryRun, SendSession job)
     {
         var log = job.Log;
-        var path = item.FilePath!;
+        var path = SendSession.FileNames(item.FilePaths!);
+        int count = item.FilePaths!.Count;
         var before = KakaoWindows(kakao).ToHashSet();
         IntPtr? FindDialog() => KakaoWindows(kakao)
             .Where(h => !before.Contains(h) && Native.ClassName(h) == "#32770" && Native.GetWindow(h, Native.GW_OWNER) == chat)
@@ -684,7 +713,7 @@ static class KakaoSender
             .Where(h => !beforeOpen.Contains(h) && h != dialog && h != chat)
             .Where(h => Native.GetWindow(h, Native.GW_OWNER) is var owner && (owner == chat || owner == dialog))
             .Select(h => (IntPtr?)h).FirstOrDefault();
-        var sheet = await WaitForAsync<IntPtr>(8000, FindFileSheet);
+        var sheet = await WaitForAsync<IntPtr>(8000 + (count - 1) * 500, FindFileSheet);
         bool DialogOpen() => Native.IsWindow(dialog) && Native.IsWindowVisible(dialog);
         // A Windows message box from the 열기 window itself (#32770 it owns, e.g. "경로가 없습니다"): it refused
         // the path, so nothing was chosen and nothing went out.
@@ -699,27 +728,34 @@ static class KakaoSender
         {
             var closed = await CloseLeftoversAsync(kakao, chat, beforeOpen, "열기 뒤", log);
             // The dialog still open: it did not take the path, so nothing was chosen and nothing went out.
-            if (DialogOpen()) return ("열기를 눌러도 파일 선택 창이 남음 (파일을 받지 않음)", !(await CancelSheetAsync(dialog) && closed));
+            // Several photos are sent one by one after a plain failure, so there it must be certain: the 열기 window may
+            // have closed because KakaoTalk took them after all, late, and its question may still come.
+            if (DialogOpen()) return ("열기를 눌러도 파일 선택 창이 남음 (파일을 받지 않음)", !(await CancelSheetAsync(dialog) && closed) || count > 1);
             // KakaoTalk has always asked first: no window at all leaves it unknown whether it sent at once.
             return ("열기 뒤 파일 전송 창이 뜨지 않음", true);
         }
         var rect = Native.WindowRect(window);
         log($"  파일 전송 창 0x{window:X} {Native.ClassName(window)} {rect.Width}x{rect.Height}, 소유 창 {(Native.GetWindow(window, Native.GW_OWNER) == chat ? "채팅창" : "파일 선택 창")}");
         await job.User.GiveBackAsync();
-        var (problem, unsure) = await PressFileSheetAsync(window, log);
+        var (problem, unsure) = await PressFileSheetAsync(window, count, log);
         // The 열기 window goes away with the 파일 전송 window; if it stays, it is cancelled (our path is in it).
         if (await WaitForAsync(3000, () => DialogOpen() ? null : (bool?)true) is null && !await CancelSheetAsync(dialog))
             return (problem ?? "파일 선택 창이 닫히지 않음", true);
         return (problem, unsure);
     }
 
+    /// <summary>The send button's label without spaces: "전송", or "3개 전송" for several.</summary>
+    static readonly System.Text.RegularExpressions.Regex SheetSend = new(@"^(\d+개)?(전송|보내기)$");
+
     /// <summary>
     /// KakaoTalk's "파일 전송" window: read with Windows OCR. "전송 불가" (e.g. "열 수 없는 파일") means KakaoTalk
     /// refused the file: closed, nothing went out. Otherwise the word "전송" (or "보내기") standing alone is the
     /// button (the title "파일 전송" and "전송 가능 1" are longer), clicked; the window closing means it was sent.
     /// OCR text is never logged: it holds the file's name.
+    /// Several photos (count) are sent one by one after a plain failure. So a window closed here that did not say it is the
+    /// "파일 전송" window leaves the outcome unknown: the real one may still come and be taken for a single photo's.
     /// </summary>
-    static async Task<(string? problem, bool unsure)> PressFileSheetAsync(IntPtr window, Action<string> log)
+    static async Task<(string? problem, bool unsure)> PressFileSheetAsync(IntPtr window, int count, Action<string> log)
     {
         async Task<bool> Close()
         {
@@ -744,27 +780,32 @@ static class KakaoSender
             catch (Exception ex) { log("  파일 전송 창 글자를 읽지 못함: " + ex.Message); }
             if (lines.Count > 0) break;
         }
-        if (lines.Count == 0) return ("파일 전송 창의 글자를 읽지 못함", !await Close());
+        if (lines.Count == 0) return ("파일 전송 창의 글자를 읽지 못함", !await Close() || count > 1);
         if (lines.Any(l => Plain(l.Text).Contains("전송불가") || Plain(l.Text).Contains("열수없")))
         {
             log("  카카오톡이 파일을 받지 않음 (전송 불가)");
             return ("카카오톡이 파일을 받지 않음 (열 수 없는 파일 등)", !await Close());
         }
+        // Several photos: KakaoTalk may offer to bundle them. Only whether it says so, for the log.
+        if (lines.Any(l => Plain(l.Text).Contains("묶"))) log("  파일 전송 창에 묶어 보내기 글자가 있음");
         // The button sits in the lower part; a word "전송" alone there (never one that also says 취소/확인/닫기).
+        // "보내기" of a "묶어 보내기" box is not the button.
+        var bundling = lines.Where(l => Plain(l.Text).Contains("묶")).ToList();
         var button = words.Concat(lines)
-            .Where(w => w.Bounds.Top > capture.Height / 3 && Plain(w.Text) is "전송" or "보내기")
-            .OrderByDescending(w => w.Bounds.Top).FirstOrDefault();
+            .Where(w => w.Bounds.Top > capture.Height / 3 && SheetSend.IsMatch(Plain(w.Text)))
+            .Where(w => Plain(w.Text).EndsWith("전송") || !bundling.Any(l => l.Bounds.IntersectsWith(w.Bounds)))
+            .OrderByDescending(w => Plain(w.Text).EndsWith("전송")).ThenByDescending(w => w.Bounds.Top).FirstOrDefault();
         if (button is null)
         {
             log($"  파일 전송 창에서 전송 버튼 글자를 찾지 못함 (읽은 줄 {lines.Count}개)");
-            return ("파일 전송 창의 전송 버튼을 찾지 못함", !await Close());
+            return ("파일 전송 창의 전송 버튼을 찾지 못함", !await Close() || count > 1 && !lines.Any(l => Plain(l.Text).Contains("파일전송")));
         }
         var rect = Native.WindowRect(window);
         var pt = new Native.POINT { X = rect.Left + button.Bounds.Left + button.Bounds.Width / 2, Y = rect.Top + button.Bounds.Top + button.Bounds.Height / 2 };
         Native.ScreenToClient(window, ref pt);
         log($"  파일 전송 버튼 {pt.X},{pt.Y}");
         FriendListReader.Click(window, pt.X, pt.Y);
-        if (await WaitForAsync(8000, () => Native.IsWindow(window) && Native.IsWindowVisible(window) ? null : (bool?)true) is null)
+        if (await WaitForAsync(8000 + (count - 1) * 500, () => Native.IsWindow(window) && Native.IsWindowVisible(window) ? null : (bool?)true) is null)
         {
             // Still open after the click: it may still have sent (closing late), so the outcome is unknown.
             await Close();

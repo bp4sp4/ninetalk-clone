@@ -473,7 +473,7 @@ sealed class QtSender(QtKakao start, SendSession job)
             var title = Title(chat);
             if (!KakaoNames.Same(title, name))
             {
-                log($"  채팅방 제목이 이름과 다름 (제목 {title.Length}자, 이름 {name.Length}자)");
+                log($"  채팅방 제목이 이름과 다름 (제목 {title.Length}자, 이름 {name.Length}자, {KakaoNames.Difference(title, name)})");
                 return "room_mismatch";
             }
             // The same person again in one job: the chat is still open for the last upload.
@@ -497,16 +497,33 @@ sealed class QtSender(QtKakao start, SendSession job)
                 var (error, keep) = await SendTextAsync(chat, text, dryRun);
                 keepOpen |= keep;
                 pause = KakaoSender.TextPauseMs;
+                if (error is null && !dryRun) sentSteps++;
                 return error is null or "unknown_result" || sentSteps == 0 ? error : "partial_sent";
             }
-            async Task<string?> AttachStep(string path, string what, int maxUploadMs)
+            // Several photos at once arrive as one bundle.
+            async Task<string?> PhotosStep(string[] group, int first)
             {
-                var (problem, unsure) = await AttachAsync(chat, path, what, dryRun);
+                if (group.Length > 1 && !job.PhotosOneByOne)
+                {
+                    var error = await AttachStep(group, $"사진 {first + 1}~{first + group.Length} 묶음", 60_000 * group.Length, orOneByOne: true);
+                    if (!job.PhotosOneByOne) return error;
+                }
+                for (int n = 0; n < group.Length; n++)
+                {
+                    if (!await job.PauseAsync(n > 0 ? pause : 0)) return sentSteps > 0 ? "partial_sent" : KakaoSender.Stopped;
+                    if (await AttachStep(new[] { group[n] }, $"사진 {first + n + 1}", 60_000) is string error) return error;
+                }
+                return null;
+            }
+            async Task<string?> AttachStep(IReadOnlyList<string> paths, string what, int maxUploadMs, bool orOneByOne = false)
+            {
+                var (problem, unsure) = await AttachAsync(chat, paths, what, dryRun);
                 await GiveBackAsync();
                 if (problem is null)
                 {
                     if (dryRun) return null;
-                    long size = new FileInfo(path) is { Exists: true } file ? file.Length : 0;
+                    sentSteps++;
+                    long size = paths.Sum(path => new FileInfo(path) is { Exists: true } file ? file.Length : 0);
                     uploading = job.Uploads.Uploading(size, maxUploadMs, uploading);
                     pause = SendSession.NextStepMs(size);
                     log($"  {what} 보냄 (올라가는 동안 채팅창을 {(uploading - DateTime.Now).TotalSeconds:F0}초 열어 둠)");
@@ -518,11 +535,17 @@ sealed class QtSender(QtKakao start, SendSession job)
                     keepOpen = true; // closing the chat would drop what may be on its way
                     return "unknown_result";
                 }
+                if (orOneByOne)
+                {
+                    log("  아무것도 나가지 않아 한 장씩 보냄");
+                    job.PhotosOneByOne = true;
+                    return null;
+                }
                 // The windows are the same for everyone: the job stops instead of sending everyone half of it.
                 return (sentSteps > 0 ? "partial_sent" : "send_failed") + KakaoSender.StopSuffix;
             }
-            var steps = photos.Select((path, n) => (Func<Task<string?>>)(() => AttachStep(path, $"사진 {n + 1}", 60_000)))
-                .Concat(files.Select((path, n) => (Func<Task<string?>>)(() => AttachStep(path, $"파일 {n + 1}", 120_000)))).ToList();
+            var steps = photos.Chunk(SendSession.BundleMax).Select((group, n) => (Func<Task<string?>>)(() => PhotosStep(group, n * SendSession.BundleMax)))
+                .Concat(files.Select((path, n) => (Func<Task<string?>>)(() => AttachStep(new[] { path }, $"파일 {n + 1}", 120_000)))).ToList();
             steps.InsertRange(attachFirst ? steps.Count : 0, texts.Select(text => (Func<Task<string?>>)(() => TextStep(text))));
             try
             {
@@ -531,7 +554,6 @@ sealed class QtSender(QtKakao start, SendSession job)
                     if (!await job.PauseAsync(pause)) return sentSteps > 0 ? "partial_sent" : KakaoSender.Stopped;
                     pause = 0;
                     if (await step() is string error) return error;
-                    if (!dryRun) sentSteps++;
                 }
             }
             catch (Exception ex) when (sentSteps > 0)
@@ -734,6 +756,29 @@ sealed class QtSender(QtKakao start, SendSession job)
         return await SheetGoneAsync(chat, before, 3000);
     }
 
+    /// <summary>
+    /// Several photos: should KakaoTalk ask with a box whether to bundle them ("묶어 보내기"), it is ticked. No such box is
+    /// fine. Not seen yet on a real PC, so the log says what was there.
+    /// </summary>
+    void TurnOnBundle(Sheet sheet)
+    {
+        try
+        {
+            var boxes = QtKakao.Find(sheet.Element, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox))
+                .Where(item => item.Shown && item.Name.Contains('묶')).ToList();
+            if (boxes.Count != 1 || !boxes[0].Element.TryGetCurrentPattern(TogglePattern.Pattern, out var pattern))
+            {
+                log($"  묶어 보내기 칸 {boxes.Count}개, 확인 창 안: {Kinds(sheet.Element)}");
+                return;
+            }
+            var toggle = (TogglePattern)pattern;
+            var was = toggle.Current.ToggleState;
+            if (was != ToggleState.On) toggle.Toggle();
+            log($"  묶어 보내기 칸: {(was == ToggleState.On ? "이미 켜져 있음" : "켬")}");
+        }
+        catch (Exception ex) when (QtKakao.IsPassing(ex)) { log("  묶어 보내기 칸을 읽지 못함: " + ex.GetType().Name); }
+    }
+
     /// <summary>For the log: what kinds of things there are, without their text.</summary>
     static string Kinds(AutomationElement root)
     {
@@ -757,14 +802,15 @@ sealed class QtSender(QtKakao start, SendSession job)
     }
 
     /// <summary>
-    /// Sends one photo or file: the chat's "파일 전송" button opens Windows' file window, the path goes in there, and
+    /// Sends one photo or file, or several photos at once: the chat's "파일 전송" button opens Windows' file window, the path goes in there, and
     /// KakaoTalk's question is answered with "전송". The question closing means it was sent.
     /// Nothing can go out before 열기 is pressed in the file window, so every failure until then is a plain one.
     /// "전송" is pressed once only: a question that closes late cannot be told from one that missed the click.
     /// </summary>
     /// <returns>What went wrong (null: sent), and whether it may have gone out all the same.</returns>
-    async Task<(string? Problem, bool Unsure)> AttachAsync(IntPtr chat, string path, string what, bool dryRun)
+    async Task<(string? Problem, bool Unsure)> AttachAsync(IntPtr chat, IReadOnlyList<string> paths, string what, bool dryRun)
     {
+        var path = SendSession.FileNames(paths);
         // Not one the user has open in another chat.
         List<IntPtr> Dialogs() => Stack().Where(h => Native.ClassName(h) == "#32770" && MayBeOf(chat, h)).ToList();
         var before = Stack().ToHashSet();
@@ -818,17 +864,22 @@ sealed class QtSender(QtKakao start, SendSession job)
             bool Asked() => Stack().Any(w => !before.Contains(w) && Native.ClassName(w) != "#32770" && Native.GetWindow(w, Native.GW_OWNER) is var owner
                 && (owner == chat || owner == dialog) && Native.WindowRect(w) is { Width: >= 200, Height: >= 120 });
             bool DialogOpen() => Native.IsWindow(dialog) && Native.IsWindowVisible(dialog);
-            if (await KakaoSender.WaitForAsync(6000, () => !DialogOpen() || Asked() ? (bool?)true : null) is null)
+            // Windows' own "no such file" box over the file window: it certainly did not take the paths.
+            bool Refused() => Stack().Any(w => Native.ClassName(w) == "#32770" && Native.GetWindow(w, Native.GW_OWNER) == dialog);
+            bool several = paths.Count > 1, refused = false;
+            if (await KakaoSender.WaitForAsync(6000 + (paths.Count - 1) * 500, () => !DialogOpen() || Asked() || several && (refused = Refused()) ? (bool?)true : null) is null || refused)
             {
                 // It did not take the path (or says so in a window of its own): nothing was chosen.
                 log($"  파일 선택 창이 닫히지 않음 (열린 창 {Dialogs().Count}개) → 취소");
                 foreach (var h in Stack().Where(w => Native.GetWindow(w, Native.GW_OWNER) == dialog)) await KakaoSender.CancelSheetAsync(h);
-                return ("파일 선택 창이 파일을 받지 않음", !await KakaoSender.CancelSheetAsync(dialog));
+                // Several photos are sent one by one after a plain failure, so there it must be certain: without that box the
+                // file window may have closed because KakaoTalk took them after all, late.
+                return ("파일 선택 창이 파일을 받지 않음", !await KakaoSender.CancelSheetAsync(dialog) || several && !refused);
             }
 
             Sheet? question = null;
             QtKakao.Item? send = null;
-            for (var clock = Stopwatch.StartNew(); send is null && clock.ElapsedMilliseconds < 10_000;)
+            for (var clock = Stopwatch.StartNew(); send is null && clock.ElapsedMilliseconds < 10_000 + (paths.Count - 1) * 500;)
             {
                 await Task.Delay(200);
                 try
@@ -850,12 +901,13 @@ sealed class QtSender(QtKakao start, SendSession job)
             }
             if (sheet.Host != chat) job.User.AddOurs(sheet.Host);
             await GiveBackAsync();
+            if (paths.Count > 1) TurnOnBundle(sheet);
             await Task.Delay(200); // in its place by now
             try { if (SheetSendButton(sheet) is { } settled) yes = settled; }
             catch (Exception ex) when (QtKakao.IsPassing(ex)) { } // busy: where it was
             log($"  확인 창의 전송 누름 ({(sheet.Host == chat ? "채팅창 안" : "따로 뜬 창")}, 단추 {yes.Name.Length}자)");
             QtKakao.Click(sheet.Host, yes.Box);
-            if (!await SheetGoneAsync(chat, before, 12_000))
+            if (!await SheetGoneAsync(chat, before, 12_000 + (paths.Count - 1) * 500))
             {
                 log($"  확인 창 안: {Kinds(sheet.Element)}, 단추 [{ButtonNames(sheet.Element)}]");
                 await CancelAsync(sheet, chat, before);

@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { PickedOutside } from "@/components/picked-outside";
 import { NoticeBar } from "@/components/notice-bar";
@@ -7,6 +8,7 @@ import { useAction } from "@/components/use-action";
 import { addFriends, addToGroup, deleteFriends, setFriendsSenderType, updateFriend } from "@/lib/actions";
 import type { Friend, Group, SenderType } from "@/lib/data";
 import { parseCsvNames, parseNames } from "@/lib/message";
+import { putPick, useSent } from "@/lib/pick";
 
 const PAGE_SIZE = 200;
 const SENDER_LABEL: Record<SenderType, string> = { Honorific: "존댓말", TalkDown: "반말" };
@@ -18,8 +20,9 @@ async function readCsv(file: File): Promise<string> {
   return utf8.includes("�") ? new TextDecoder("euc-kr").decode(bytes) : utf8;
 }
 
-export function FriendsManager({ friends, groups }: { friends: Friend[]; groups: Group[] }) {
+export function FriendsManager({ friends, groups, writePage }: { friends: Friend[]; groups: Group[]; writePage: "/students" | "/compose" }) {
   const { pending, notice, setNotice, run } = useAction();
+  const router = useRouter();
 
   const [mode, setMode] = useState<"single" | "bulk">("single");
   const [singleName, setSingleName] = useState("");
@@ -33,6 +36,20 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [editing, setEditing] = useState<{ id: number; name: string } | null>(null);
+  /**
+   * Names just added: ticked (with any already ticked) once all of them are in the list, so a message can be
+   * written to them right away. Forgotten as soon as ticks are changed by hand.
+   */
+  const [added, setAdded] = useState<string[] | null>(null);
+  if (added) {
+    const names = new Set(added);
+    const found = friends.filter((friend) => names.has(friend.name));
+    if (new Set(found.map((friend) => friend.name)).size === names.size) {
+      setAdded(null);
+      setSelected((current) => new Set([...current, ...found.map((friend) => friend.id)]));
+    }
+  }
+  useSent(() => setSelected(new Set()));
 
   const groupNames = useMemo(() => new Map(groups.map((group) => [group.id, group.name])), [groups]);
 
@@ -54,20 +71,24 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
   const allFilteredSelected = filtered.length > 0 && filtered.every((friend) => selected.has(friend.id));
   const duplicateNames = friends.filter((friend) => friend.duplicateCount > 1).length;
 
-  const toggle = (id: number) =>
+  const toggle = (id: number) => {
+    setAdded(null);
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  };
 
-  const setTicked = (ids: number[], on: boolean) =>
+  const setTicked = (ids: number[], on: boolean) => {
+    setAdded(null);
     setSelected((current) => {
       const next = new Set(current);
       ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
       return next;
     });
+  };
 
   const toggleAll = () =>
     setTicked(filtered.map((friend) => friend.id), !allFilteredSelected);
@@ -77,6 +98,7 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
     run(
       () => addFriends(names, newSenderType, newGroupId ? Number(newGroupId) : undefined),
       () => {
+        setAdded(names.map((name) => name.trim()).filter(Boolean));
         setSingleName("");
         setBulkText("");
       },
@@ -89,6 +111,11 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
     setMode("bulk");
     setBulkText(names.join("\n"));
     setNotice({ tone: "ok", text: `${file.name}에서 ${names.length}명을 읽었습니다. 확인 후 "추가"를 누르세요.` });
+  };
+
+  const write = () => {
+    putPick({ groupId: null, title: "고른 친구", friends: friends.filter((friend) => selected.has(friend.id)).map(({ id, name }) => ({ id, name })) });
+    router.push(writePage);
   };
 
   const saveName = () => {
@@ -218,6 +245,12 @@ export function FriendsManager({ friends, groups }: { friends: Friend[]; groups:
         {selectedIds.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b border-border bg-fill px-4 py-3 text-sm">
             <span className="font-medium">{selectedIds.length}명 선택</span>
+            <button type="button" className="text-muted underline-offset-2 hover:underline" onClick={() => setSelected(new Set())}>
+              선택 해제
+            </button>
+            <button type="button" className="btn btn-primary" disabled={pending} onClick={write}>
+              {selectedIds.length}명에게 카톡 쓰기
+            </button>
             <button type="button" className="btn" disabled={pending} onClick={() => run(() => setFriendsSenderType(selectedIds, "Honorific"))}>
               존댓말로
             </button>
