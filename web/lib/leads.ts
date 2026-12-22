@@ -42,7 +42,7 @@ export function parseLeads(body: unknown): LeadList | null {
 export type Alike = "same" | "name" | "number" | "near" | "family";
 export const ALIKE: Record<Alike, string> = {
   same: "이름과 번호가 같아요",
-  name: "이름만 같아요 (카톡 이름에 번호 없음)",
+  name: "이름만 같아요 (번호는 맞춰 보지 못함)",
   number: "이름은 같은데 번호가 달라요",
   near: "번호는 같은데 이름이 조금 달라요",
   family: "가족이거나 소개한 사람일 수 있어요",
@@ -101,5 +101,53 @@ export function matchLeads(leads: readonly Lead[], friendNames: readonly string[
     const same = candidates.filter(({ alike }) => alike === "same");
     if (!lost && same.length === 1 && claims.get(same[0].kakaoName) === 1 && times.get(same[0].kakaoName) === 1) return { state: "sure", kakaoName: same[0].kakaoName };
     return candidates.length > 0 || lost !== null ? { state: "maybe", candidates: candidates.slice(0, MAX_CANDIDATES), lost } : { state: "none" };
+  });
+}
+
+/**
+ * What to look over at once. sure, near, name: one friend is likely and nobody else on the list could be meant. near is
+ * ticked one by one all the same: "김길동 5678" may be another person than 홍길동 with 5678. pick: a person has to choose which of the candidates it is, if any.
+ */
+export type QuickKind = "sure" | "near" | "name" | "pick";
+export type QuickCheck = { /** In matches. */ index: number; kind: QuickKind; candidates: Candidate[] };
+
+/**
+ * Near enough to be offered with a tick. Not "김철수 5555 (소개)홍길동 1234", who is 김철수, nor "홍길둥 1234 어머니":
+ * with the word before the number spelled right, the friend must be called so. And not a name with some other number.
+ */
+function plainly({ name, last4 }: Lead, { kakaoName, alike }: Candidate): boolean {
+  // NFKC: also "５６７８".
+  if ((kakaoName.normalize("NFKC").match(/\d{4,}/g) ?? []).some((number) => alike === "name" || number !== last4)) return false;
+  if (alike === "name") return true;
+  if (alike !== "near" || !last4) return false;
+  const text = kakaoName.normalize("NFC");
+  const at = text.search(new RegExp(`(?<!\\d)${last4}(?!\\d)`));
+  const word = at < 0 ? null : /(\p{L}+)([^\p{L}\d]*)$/u.exec(text.slice(0, at));
+  if (!word || Math.abs(word[1].length - name.normalize("NFC").length) > 1) return false;
+  return isCalled(text.slice(0, word.index) + name + word[2] + text.slice(at), name);
+}
+
+/** matches: of these leads, in the same order. */
+export function quickChecks(leads: readonly Lead[], matches: readonly LeadMatch[], friendNames: readonly string[]): QuickCheck[] {
+  const times = new Map<string, number>();
+  for (const name of friendNames) times.set(name, (times.get(name) ?? 0) + 1);
+  const likely = (candidates: readonly Candidate[]) => candidates.filter(({ alike }) => alike === "same" || alike === "near" || alike === "name");
+  const claims = new Map<string, number>();
+  const claim = (name: string) => claims.set(name, (claims.get(name) ?? 0) + 1);
+  for (const match of matches) {
+    if (match.state === "sure") claim(match.kakaoName);
+    if (match.state === "maybe") for (const { kakaoName } of likely(match.candidates)) claim(kakaoName);
+  }
+  const sure = new Set(matches.flatMap((match) => (match.state === "sure" ? [match.kakaoName] : [])));
+  return matches.flatMap((match, index): QuickCheck[] => {
+    if (match.state === "sure") return [{ index, kind: "sure", candidates: [{ kakaoName: match.kakaoName, alike: "same" }] }];
+    if (match.state !== "maybe") return [];
+    // Two friends of one name cannot be told apart, and a friend who is surely somebody else is not this one.
+    const candidates = match.candidates.filter(({ kakaoName }) => times.get(kakaoName) === 1 && !sure.has(kakaoName));
+    if (candidates.length === 0) return [];
+    // Counted before leaving any out: with a second one like them, a person chooses.
+    const [first, ...more] = likely(match.candidates);
+    const alone = first && more.length === 0 && candidates.includes(first) && claims.get(first.kakaoName) === 1 && match.lost === null;
+    return alone && plainly(leads[index], first) ? [{ index, kind: first.alike === "near" ? "near" : "name", candidates: [first] }] : [{ index, kind: "pick", candidates }];
   });
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isWhole, judge } from "../lib/auto/new-friends.ts";
+import { isWhole, judge, newNames, plain } from "../lib/auto/new-friends.ts";
 
 const nobody = () => false;
 const many = (count: number, word: string) => Array.from({ length: count }, (_, i) => ({ name: `${word}${i}` }));
@@ -51,4 +51,12 @@ test("only a whole list is remembered", () => {
   assert.equal(isWhole(400, 20, 428), true);
   assert.equal(isWhole(181, 0, 200), false);
   assert.equal(isWhole(0, 0, 0), false);
+});
+
+test("new names on the way through the list, each once", () => {
+  const before = new Set(["홍길동 1234", "김철수"].map(plain));
+  assert.deepEqual(newNames([{ name: "홍길동1234" }, { name: "이영희" }, { name: " " }, { name: "김철수" }, { name: "이영희", ocr_uncertain: true }, { name: "박민수" }], before), [
+    { name: "이영희", uncertain: true },
+    { name: "박민수", uncertain: false },
+  ]);
 });

@@ -3,13 +3,13 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { useConfirm } from "@/components/confirm-sheet";
 import { NoticeBar } from "@/components/notice-bar";
 import { PickedOutside } from "@/components/picked-outside";
 import { useAction } from "@/components/use-action";
-import { ALIKE, LEAD_KINDS, type Lead, type LeadKind, type LeadMatch } from "@/lib/leads";
+import { ALIKE, LEAD_KINDS, type Lead, type LeadKind, type LeadMatch, type QuickCheck } from "@/lib/leads";
 import { reloadLeads, saveLeadLinks } from "@/lib/office-actions";
 import { putPick, useSent } from "@/lib/pick";
+import { QuickCheckSheet } from "./quick-check";
 
 export type Person = Lead & { key: string; match: LeadMatch; /** Of the linked friend. */ friendId: number | null; /** Why not to write again without a look. */ busy: string | null };
 
@@ -75,10 +75,9 @@ function FriendSheet({ person, friendNames, taken, onChoose, onClose }: { person
   );
 }
 
-export function OfficeView({ people, friendNames, received, problem, today, writePage }: { people: Person[]; friendNames: string[]; /** When the list came. */ received: string; problem: string; today: string; writePage: "/students" | "/compose" }) {
+export function OfficeView({ people, checks, friendNames, received, problem, today, writePage }: { people: Person[]; checks: (Omit<QuickCheck, "index"> & { key: string })[]; friendNames: string[]; /** When the list came. */ received: string; problem: string; today: string; writePage: "/students" | "/compose" }) {
   const router = useRouter();
   const { pending, notice, setNotice, run } = useAction();
-  const { ask, sheet } = useConfirm();
   const [show, setShow] = useState<Show>("all");
   const [wantedKind, setKind] = useState<LeadKind | null>(null);
   const [wantedStatus, setStatus] = useState<string | null>(null);
@@ -86,13 +85,15 @@ export function OfficeView({ people, friendNames, received, problem, today, writ
   const [visible, setVisible] = useState(PAGE_SIZE);
   /** Friend ids. */
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const [checking, setChecking] = useState(false);
   const [choosing, setChoosing] = useState<string | null>(null);
   useSent(() => setSelected(new Set()));
 
   const isToday = (person: Person) => person.rows.some((row) => row.next === today);
   const count = { all: people.length, linked: 0, check: 0, none: 0, today: people.filter(isToday).length };
   for (const person of people) count[showOf(person)]++;
-  const sure = people.flatMap(({ key, match }) => (match.state === "sure" ? [{ rowId: key, kakaoName: match.kakaoName }] : []));
+  const byKey = new Map(people.map((person) => [person.key, person]));
+  const sure = checks.filter((check) => check.kind === "sure").length;
 
   // After a new list nobody may have what was chosen: its chip is gone then, so it must not hide everybody.
   const kind = wantedKind !== null && people.some((person) => person.rows.some((row) => row.kind === wantedKind)) ? wantedKind : null;
@@ -126,10 +127,6 @@ export function OfficeView({ people, friendNames, received, problem, today, writ
     next();
     setVisible(PAGE_SIZE);
   };
-  const linkAll = async () => {
-    const some = sure.slice(0, 5).map(({ kakaoName }) => `‘${kakaoName}’`).join(", ");
-    if (await ask({ title: `${sure.length}명을 한 번에 연결할까요?`, body: `오피스의 이름과 번호 뒷자리가 카톡 이름과 모두 같은 사람입니다. ${some}${sure.length > 5 ? " 등" : ""}`, yes: "연결하기" })) run(() => saveLeadLinks(sure));
-  };
   const write = () => {
     putPick({ groupId: null, title: "오피스 내 담당", friends: picked.flatMap(({ friendId, match }) => (match.state === "linked" ? [{ id: friendId!, name: match.kakaoName }] : [])) });
     router.push(writePage);
@@ -143,7 +140,21 @@ export function OfficeView({ people, friendNames, received, problem, today, writ
 
   return (
     <div>
-      {sheet}
+      {checking && (
+        <QuickCheckSheet
+          checks={checks.flatMap(({ key, ...check }) => {
+            const person = byKey.get(key);
+            return person ? [{ ...check, person }] : [];
+          })}
+          pending={pending}
+          error={notice?.tone === "error" ? notice.text : null}
+          onClose={() => {
+            setChecking(false);
+            setNotice(null);
+          }}
+          onLink={(links) => run(() => saveLeadLinks(links), () => setChecking(false))}
+        />
+      )}
       {chosen && (
         <FriendSheet
           key={chosen.key}
@@ -170,14 +181,14 @@ export function OfficeView({ people, friendNames, received, problem, today, writ
             </Link>
           </section>
         ) : (
-          sure.length > 0 && (
+          checks.length > 0 && (
             <section className="card flex flex-wrap items-center gap-3 p-5" aria-label="같은 카톡 확인">
               <div className="mr-auto min-w-0">
-                <p className="text-[17px] font-bold">카톡 친구와 같은 사람 {sure.length}명을 찾았어요</p>
-                <p className="mt-0.5 text-sm text-muted">이름과 번호 뒷자리가 모두 같아요. 한 번 연결하면 다음부터는 확인하지 않아도 돼요.</p>
+                <p className="text-[17px] font-bold">카톡 친구로 보이는 사람이 {checks.length}명 있어요</p>
+                <p className="mt-0.5 text-sm text-muted">{sure > 0 ? `${sure}명은 이름과 번호가 모두 같아요. ` : ""}한 화면에서 보고 한 번에 연결하면 다음부터는 확인하지 않아도 돼요.</p>
               </div>
-              <button type="button" className="btn btn-primary" disabled={pending} onClick={linkAll}>
-                {sure.length}명 연결하기
+              <button type="button" className="btn btn-primary" disabled={pending} onClick={() => (setNotice(null), setChecking(true))}>
+                한꺼번에 확인하기
               </button>
             </section>
           )

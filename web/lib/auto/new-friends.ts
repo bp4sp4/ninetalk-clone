@@ -45,5 +45,14 @@ export function judge(read: readonly ReadFriend[], known: readonly string[], gro
   return { fresh, doubtful, tooMany: unknown > MOST_AT_ONCE || (unknown > 5 && unknown > read.length / 2) };
 }
 
+/** Names not known before (plain ones in `before`), each once, in the order they were read. */
+export function newNames(read: readonly ReadFriend[], before: ReadonlySet<string>): { name: string; uncertain: boolean }[] {
+  const names = new Map<string, boolean>();
+  for (const { name, ocr_uncertain } of read) {
+    if (name.trim() && name.length <= MAX_NAME_LENGTH && !before.has(plain(name))) names.set(name, names.get(name) === true || ocr_uncertain === true);
+  }
+  return [...names].map(([name, uncertain]) => ({ name, uncertain }));
+}
+
 /** The list can be remembered as "the friends there are now". A row or two may be missed on the way. */
 export const isWhole = (read: number, unreadable: number, shown: number) => read > 0 && read + unreadable >= shown * 0.98;

@@ -2,7 +2,7 @@ import { Suspense } from "react";
 import { PageHeader, PanelSkeleton } from "@/components/page-header";
 import { localDate } from "@/lib/auto/schedule";
 import { getFriends } from "@/lib/data";
-import { matchLeads } from "@/lib/leads";
+import { matchLeads, quickChecks } from "@/lib/leads";
 import { freshLeads, goneNames, leadLinks, leadsProblem } from "@/lib/office-leads";
 import { currentSnapshot, messagedToday } from "@/lib/students";
 import { NoLeads } from "./no-leads";
@@ -24,6 +24,7 @@ async function OfficePanel() {
         const friend = match.state === "linked" ? friends.find((item) => item.name === match.kakaoName) : undefined;
         return { ...lead, key: lead.rows[0].id, match, friendId: friend?.id ?? null, busy: (friend && messaged.get(friend.name)) ?? null };
       })}
+      checks={quickChecks(list.people, matches, names).map(({ index, ...check }) => ({ ...check, key: list.people[index].rows[0].id }))}
       friendNames={[...new Set(names)]}
       received={`${localDate(received) === today ? "" : `${received.getMonth() + 1}/${received.getDate()} `}${received.toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" })}`}
       problem={leadsProblem()}

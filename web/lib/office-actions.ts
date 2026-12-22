@@ -32,7 +32,7 @@ export async function saveLeadLinks(links: { rowId: string; kakaoName: string }[
   const wrong = links.find((link) => link.kakaoName && friends.get(link.kakaoName) !== 1);
   if (wrong) {
     refresh();
-    return { ok: false, error: friends.has(wrong.kakaoName) ? `카톡 친구 중에 ‘${wrong.kakaoName}’이(가) 둘 이상이라 연결할 수 없습니다. 카카오톡에서 이름을 서로 다르게 바꾼 뒤 다시 해 주세요.` : "카톡 친구 목록이 바뀌었습니다. 다시 골라 주세요." };
+    return { ok: false, error: friends.has(wrong.kakaoName) ? `카톡 친구 중에 ‘${wrong.kakaoName}’이(가) 둘 이상이라 연결할 수 없습니다. 카카오톡에서 이름을 서로 다르게 바꾼 뒤 다시 해 주세요.` : `카톡 친구 목록이 바뀌었습니다. ‘${wrong.kakaoName}’은(는) 이제 목록에 없습니다.` };
   }
   const result = linkLeads(list, links);
   refresh();

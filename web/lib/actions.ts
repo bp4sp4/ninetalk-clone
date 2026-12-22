@@ -2,7 +2,8 @@
 
 import { refresh } from "next/cache";
 import { isImageType } from "./attachments";
-import { dismissDoubtful, getFriendWatch, setWatchGroup, setWatchOn } from "./auto/friends";
+import { ask, endAsked, isPaused } from "./auto/control";
+import { addFound, dismissDoubtful, getFriendWatch, setWatchGroup, setWatchOn } from "./auto/friends";
 import { requireUser } from "./auth";
 import { db, transaction } from "./db";
 import { joinGroup, leaveGroup, registerFriends } from "./friends-store";
@@ -109,6 +110,24 @@ export async function setFriendWatch(on: boolean, groupId: number | null): Promi
   if (groupId !== null && ownedIds("groups", user.id, [groupId]).length === 0) return { ok: false, error: "그룹을 찾을 수 없습니다." };
   setWatchGroup(groupId);
   setWatchOn(on === true);
+  refresh();
+  return { ok: true };
+}
+
+/** "지금 확인": the watcher reads the friends right away (go), or stops reading them. */
+export async function checkNewFriends(go: boolean): Promise<ActionResult> {
+  await requireUser();
+  if (go && !getFriendWatch().on) return { ok: false, error: "먼저 ‘새 카톡 친구 자동 추가’를 켜 주세요." };
+  if (go && isPaused()) return { ok: false, error: "지금은 확인할 수 없습니다. 잠시 뒤 다시 눌러 주세요." };
+  if (go) ask();
+  else endAsked();
+  return { ok: true };
+}
+
+/** A name shown while the friends are still being read. */
+export async function addFoundFriend(name: string): Promise<ActionResult> {
+  const user = await requireUser();
+  if (!addFound(user.id, String(name))) return { ok: false, error: "읽기가 끝나 목록이 바뀌었습니다. 추가됐는지 아래에서 확인해 주세요." };
   refresh();
   return { ok: true };
 }

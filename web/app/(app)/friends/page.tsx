@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { PageHeader, PanelSkeleton } from "@/components/page-header";
+import { askedNow } from "@/lib/auto/control";
 import { getFriendWatch } from "@/lib/auto/friends";
 import { localDate, localMinute } from "@/lib/auto/schedule";
 import { getFriends, getGroups } from "@/lib/data";
@@ -27,6 +28,7 @@ async function FriendsPanel() {
           groupId={watch.groupId}
           groups={groups}
           ready={watch.ready}
+          asked={askedNow() > 0}
           checked={watch.checkedAt === null ? null : when(watch.checkedAt)}
           note={watch.note}
           added={watch.added.map(({ name, at }) => ({ name, when: when(at) }))}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchLeads, parseLeads, type Lead } from "../lib/leads.ts";
+import { matchLeads, parseLeads, quickChecks, type Lead } from "../lib/leads.ts";
 
 let id = 0;
 const lead = (name: string, last4 = "", rowIds = [`h${++id}`]): Lead => ({ name, last4, agreed: true, rows: rowIds.map((row) => ({ id: row, kind: "hakjeom", status: "상담대기", next: null })) });
@@ -64,6 +64,27 @@ test("a friend who was gone and is back has to be looked at again", () => {
 
 test("a second friend of the linked name: it has to be looked at again", () => {
   assert.deepEqual(states([lead("홍길동", "1234", ["h5"])], ["길동이", "길동이"], new Map([["h5", "길동이"]])), [{ state: "maybe", lost: "길동이", candidates: [] }]);
+});
+
+test("looked over at once: ticked together only when nobody else could be meant", () => {
+  const quick = (leads: Lead[], friends: string[], links = new Map<string, string>()) => quickChecks(leads, states(leads, friends, links), friends).map(({ index, kind, candidates }) => `${index} ${kind} ${candidates.map((one) => one.kakaoName).join(", ")}`);
+  assert.deepEqual(quick([lead("홍길동", "1234"), lead("김철수", "5555"), lead("이영희", "7777"), lead("박민수", "1111")], ["홍길동 1234", "김철수 고졸", "이영회 7777", "박민수 2222"]), ["0 sure 홍길동 1234", "1 name 김철수 고졸", "2 near 이영회 7777", "3 pick 박민수 2222"]);
+  // Two people of that name, or two friends: a person chooses.
+  assert.deepEqual(quick([lead("김철수", "5555"), lead("김철수", "6666")], ["김철수"]), ["0 pick 김철수", "1 pick 김철수"]);
+  assert.deepEqual(quick([lead("김철수", "5555")], ["김철수 고졸", "김철수 당근"]), ["0 pick 김철수 고졸, 김철수 당근"]);
+  // One of them is there twice: not offered, but the other one is not the only one either.
+  assert.deepEqual(quick([lead("김철수", "5555")], ["김철수 고졸", "김철수", "김철수"]), ["0 pick 김철수 고졸"]);
+  assert.deepEqual(quick([lead("김철수", "5555")], ["김철수", "김철수"]), []);
+  // Who introduced this friend, or somebody of the family, has the number: never ticked with the others.
+  for (const friend of ["김철수 5555 (소개)홍길동 1234", "김철수 5555 홍길동 1234", "김철수(홍길동 1234 소개)", "김철수 (소개)홍길둥 1234", "홍길둥 1234 어머니"]) assert.deepEqual(quick([lead("홍길동", "1234")], [friend]), [`0 pick ${friend}`]);
+  assert.deepEqual(quick([lead("홍길동", "1234")], ["등사복)홍길둥 1234 고졸"]), ["0 near 등사복)홍길둥 1234 고졸"]);
+  for (const friend of ["홍길둥 1234 5678", "홍길둥 1234 (소개)김철수 1111"]) assert.deepEqual(quick([lead("홍길동", "1234")], [friend]), [`0 pick ${friend}`]);
+  // Some other number anywhere in the name, or a number the office does not have.
+  for (const friend of ["김철수 고졸 5555", "5555 김철수", "김철수 010-1234-5555", "김철수 ５５５５", "김철수 55555"]) assert.deepEqual(quick([lead("김철수", "6666")], [friend]), [`0 pick ${friend}`]);
+  assert.deepEqual(quick([lead("김철수")], ["김철수 5555"]), ["0 pick 김철수 5555"]);
+  // The friend is surely somebody else, or was linked to another friend before.
+  assert.deepEqual(quick([lead("홍길동", "1234"), lead("홍길동")], ["홍길동 1234"]), ["0 sure 홍길동 1234"]);
+  assert.deepEqual(quick([lead("김철수", "5555", ["h6"])], ["김철수"], new Map([["h6", "철수"]])), ["0 pick 김철수"]);
 });
 
 test("half an answer is refused", () => {
