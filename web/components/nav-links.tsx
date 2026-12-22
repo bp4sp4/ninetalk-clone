@@ -9,6 +9,7 @@ const LINKS = [
   { href: "/auto", label: "자동발송", icon: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18" },
   { href: "/jobs", label: "발송 내역", icon: "M5 4h14v16H5zM9 9h6M9 13h6" },
   { href: "/friends", label: "카톡 친구", icon: "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21c0-4 3.6-6 8-6s8 2 8 6" },
+  { href: "/office", label: "오피스", icon: "M4 21V5l8-2v18M12 8h8v13M2 21h20M7.5 8.5h1M7.5 12.5h1M7.5 16.5h1M15.5 12.5h1M15.5 16.5h1" },
 ] as const;
 
 export function NavLinks() {

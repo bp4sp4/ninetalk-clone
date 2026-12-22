@@ -7,6 +7,7 @@ import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
 import { addFriends, addToGroup, deleteFriends, setFriendsSenderType, updateFriend } from "@/lib/actions";
 import type { Friend, Group, SenderType } from "@/lib/data";
+import { innermost } from "@/lib/groups";
 import { parseCsvNames, parseNames } from "@/lib/message";
 import { putPick, useSent } from "@/lib/pick";
 
@@ -51,7 +52,7 @@ export function FriendsManager({ friends, groups, writePage }: { friends: Friend
   }
   useSent(() => setSelected(new Set()));
 
-  const groupNames = useMemo(() => new Map(groups.map((group) => [group.id, group.name])), [groups]);
+  const groupNames = useMemo(() => new Map(groups.map((group) => [group.id, group.label])), [groups]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -192,7 +193,7 @@ export function FriendsManager({ friends, groups, writePage }: { friends: Friend
               <option value="">그룹 없이 추가</option>
               {groups.map((group) => (
                 <option key={group.id} value={group.id}>
-                  {group.name} 그룹에 추가
+                  {group.label} 그룹에 추가
                 </option>
               ))}
             </select>
@@ -223,7 +224,7 @@ export function FriendsManager({ friends, groups, writePage }: { friends: Friend
             <option value="none">그룹 없음</option>
             {groups.map((group) => (
               <option key={group.id} value={group.id}>
-                {group.name}
+                {group.label}
               </option>
             ))}
           </select>
@@ -270,7 +271,7 @@ export function FriendsManager({ friends, groups, writePage }: { friends: Friend
                 <option value="">그룹에 넣기…</option>
                 {groups.map((group) => (
                   <option key={group.id} value={group.id}>
-                    {group.name}
+                    {group.label}
                   </option>
                 ))}
               </select>
@@ -374,7 +375,7 @@ export function FriendsManager({ friends, groups, writePage }: { friends: Friend
                     </td>
                     <td className="px-2 py-2">
                       <div className="flex flex-wrap gap-1">
-                        {friend.groupIds.map((groupId) => (
+                        {innermost(friend.groupIds, groups).map((groupId) => (
                           <span key={groupId} className="rounded bg-fill px-1.5 py-0.5 text-xs">
                             {groupNames.get(groupId)}
                           </span>

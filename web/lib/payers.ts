@@ -93,6 +93,17 @@ export function findPayer(kakaoName: string, payers: Payer[]): PayerMatch | null
   return best;
 }
 
+/** For each person, the friends whose KakaoTalk name is like theirs. */
+export function matchesOf(people: readonly { name: string; last4: string }[], friendNames: readonly string[]): { kakaoName: string; how: PayerMatch["how"] }[][] {
+  const friends = friendNames.map((kakaoName) => ({ kakaoName, label: labelOf(kakaoName) }));
+  return people.map(({ name, last4 }) =>
+    friends.flatMap(({ kakaoName, label }) => {
+      const how = compare(label, { id: 0, name, last4 });
+      return how ? [{ kakaoName, how }] : [];
+    }),
+  );
+}
+
 /** Said right after the name, it is somebody else: "홍길동 어머니". */
 const RELATIVE = /^\s*(어머니|아버지|어머|아버|부모|엄마|아빠|남편|아내|보호자|학부모|이모|삼촌|언니|오빠|누나|형|동생|딸|아들|친구|소개|지인)/;
 /** Said anywhere else, it is somebody of the family: "홍길동(어머니)", "홍길동 1234 와이프", "[엄마]홍길동". */

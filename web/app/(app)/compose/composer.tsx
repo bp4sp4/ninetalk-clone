@@ -216,7 +216,7 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
                       }`}
                     >
                       <input type="checkbox" className="sr-only" checked={groupIds.has(group.id)} onChange={() => toggleSet(setGroupIds, group.id)} />
-                      {group.name}
+                      {group.label}
                       <span className="text-xs opacity-70">{group.memberCount}</span>
                     </label>
                   ))}

@@ -35,6 +35,12 @@ const payerOf = (item: Pick<Candidate, "key" | "name">, payers: Payer[]) => find
 const preselected = (item: Candidate, payers: Payer[], precise: boolean) =>
   precise && !item.registered && item.kakaoCount === 1 && !item.uncertain && !["number", "misread"].includes(findPayer(item.key, payers)?.how ?? "");
 
+/** The PC program is reading, but because the app looks for new friends by itself (lib/auto/friends.ts): not a result to show here. */
+const byItself = () =>
+  fetch("/api/auto")
+    .then((res) => res.json() as Promise<{ readingFriends?: boolean }>)
+    .then((answer) => answer.readingFriends === true, () => false);
+
 type ReadSummary = { total: number | null; read: number; unreadable: number; unchecked: number; keyword: string | null; precise: boolean };
 
 /** paid: this staff member's students who paid on the SD site; null: the office did not send them, undefined: no office. */
@@ -71,7 +77,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
     try {
       const { status } = await getDaemonStatus();
       setDaemonState(status);
-      setPhase(status === "GetKaoFriends" ? "syncing" : "idle");
+      setPhase(status === "GetKaoFriends" && !(await byItself()) ? "syncing" : "idle");
     } catch {
       setPhase("offline");
     }
@@ -90,11 +96,12 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
     let silent = 0;
     const timer = setInterval(async () => {
       const status = await getDaemonStatus().then((answer) => answer.status, () => null);
+      const reading = status === "GetKaoFriends" && !(await byItself());
       // One late answer is not a lost connection.
       if (gone || (status === null && ++silent < 2)) return;
       if (status) silent = 0;
       if (status) setDaemonState(status);
-      setPhase(status === null ? "offline" : status === "GetKaoFriends" ? "syncing" : "idle");
+      setPhase(status === null ? "offline" : reading ? "syncing" : "idle");
     }, RECHECK_MS);
     return () => {
       gone = true;
@@ -520,7 +527,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
               <option value="">그룹 없이</option>
               {groups.map((group) => (
                 <option key={group.id} value={group.id}>
-                  {group.name} 그룹에 넣기
+                  {group.label} 그룹에 넣기
                 </option>
               ))}
             </select>

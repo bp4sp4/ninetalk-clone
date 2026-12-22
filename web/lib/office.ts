@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 // The office (한평생오피스) tells this PC which students belong to the owner of its license token. The office gets
 // them from the SD site every 10 minutes (docs/office-license-spec.md). The desktop app passes the address, the token
 // and this PC's id in the environment; nobody types an id or password here.
+import { parseLeads, type LeadList } from "./leads";
 import { parseSnapshot, type Snapshot } from "./sd/types";
 import type { Reason } from "./today";
 
@@ -69,6 +70,17 @@ export async function fetchStudents(): Promise<{ snapshot: Snapshot; body: strin
   const snapshot = parseSnapshot(data);
   if (!snapshot) throw new OfficeError("오피스가 보낸 학생 정보의 형식이 맞지 않습니다.");
   return { snapshot, body };
+}
+
+/** The people the token's owner looks after in the office's 영업팀 workspace; throws OfficeError with a message for the user. */
+export async function fetchLeads(): Promise<{ list: LeadList; body: string }> {
+  const { status, body, data, message } = await ask(URL_ && new URL("leads", URL_).href, {}, TIMEOUT_MS);
+  if (status === 403 && data) throw new OfficeError(message || "사용 허가가 확인되지 않습니다.", "none");
+  if ([401, 404, 405].includes(status)) throw new OfficeError("오피스에 ‘내 담당’ 연동이 아직 없습니다. 오피스가 업데이트되면 여기에 보입니다.");
+  if (status !== 200 || !data) throw new OfficeError((data && message) || `오피스가 알 수 없는 답을 보냈습니다 (${status}).`);
+  const list = parseLeads(data);
+  if (!list) throw new OfficeError("오피스가 보낸 담당 목록의 형식이 맞지 않습니다.");
+  return { list, body };
 }
 
 export const WISHES = ["new", "again", "shorter", "softer"] as const;

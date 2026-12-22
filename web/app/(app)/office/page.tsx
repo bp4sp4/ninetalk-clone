@@ -1,0 +1,45 @@
+import { Suspense } from "react";
+import { PageHeader, PanelSkeleton } from "@/components/page-header";
+import { localDate } from "@/lib/auto/schedule";
+import { getFriends } from "@/lib/data";
+import { matchLeads } from "@/lib/leads";
+import { freshLeads, goneNames, leadLinks, leadsProblem } from "@/lib/office-leads";
+import { currentSnapshot, messagedToday } from "@/lib/students";
+import { NoLeads } from "./no-leads";
+import { OfficeView } from "./office-view";
+
+async function OfficePanel() {
+  const friends = await getFriends(); // also makes this render per request
+  const list = await freshLeads();
+  if (!list) return <NoLeads reason={leadsProblem()} />;
+  const names = friends.map((friend) => friend.name);
+  const matches = matchLeads(list.people, names, leadLinks(), goneNames());
+  const messaged = messagedToday().names;
+  const received = new Date(list.fetchedAt);
+  const today = localDate(new Date());
+  return (
+    <OfficeView
+      people={list.people.map((lead, index) => {
+        const match = matches[index];
+        const friend = match.state === "linked" ? friends.find((item) => item.name === match.kakaoName) : undefined;
+        return { ...lead, key: lead.rows[0].id, match, friendId: friend?.id ?? null, busy: (friend && messaged.get(friend.name)) ?? null };
+      })}
+      friendNames={[...new Set(names)]}
+      received={`${localDate(received) === today ? "" : `${received.getMonth() + 1}/${received.getDate()} `}${received.toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" })}`}
+      problem={leadsProblem()}
+      today={today}
+      writePage={currentSnapshot() ? "/students" : "/compose"}
+    />
+  );
+}
+
+export default function OfficePage() {
+  return (
+    <>
+      <PageHeader title="오피스" description="오피스 워크스페이스의 ‘내 담당’입니다. 카톡 친구와 같은 사람인지 확인하면 바로 카톡을 쓸 수 있어요." />
+      <Suspense fallback={<PanelSkeleton />}>
+        <OfficePanel />
+      </Suspense>
+    </>
+  );
+}

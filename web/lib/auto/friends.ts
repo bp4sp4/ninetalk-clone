@@ -1,0 +1,263 @@
+import "server-only";
+// Registers new KakaoTalk friends by itself. Reading the friends moves KakaoTalk's window, so it is done only while nobody
+// uses the PC, stops as soon as somebody is back, and never gets in the way of a send.
+//
+// Only friends who came after it was turned on are added: the ones there at that time are remembered (seen_friends), and
+// whoever of them was not registered was left out on purpose. Nobody is ever removed or renamed. When it is not certain
+// that a name is a new friend's (new-friends.ts), it is shown on the friends page for a person to decide.
+import { upsertLocalUser } from "../auth";
+import { DAEMON_STATE_LABELS, DaemonError, getDaemonStatus, getSyncedFriends, KAKAO_BLOCKING_STATES, startFriendSync, stopFriendSync, type KakaoFriendList } from "../daemon";
+import { db, getSetting, setSetting, transaction } from "../db";
+import { registerFriends } from "../friends-store";
+import { findPayer } from "../payers";
+import { currentSnapshot } from "../students";
+import { awaySeconds, isPaused, setReading } from "./control";
+import { isWhole, judge, plain } from "./new-friends";
+import { runsWith } from "./store";
+
+const TICK_MS = 5000;
+const POLL_MS = 1000;
+/** Nobody has touched the PC for this long. */
+const AWAY_SECONDS = 180;
+const CHECK_MS = 60 * 60_000;
+/** After a reading that was stopped or failed. */
+const RETRY_MS = 15 * 60_000;
+/** After somebody else's reading or a send, whose page may still have to fetch the result. */
+const REST_MS = 60_000;
+/** The PC program not answering this many times in a row: give up. */
+const LOST_POLLS = 30;
+const KEPT_NAMES = 50;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export type FriendWatch = {
+  on: boolean;
+  /** When it was turned on; 0: never. */
+  since: number;
+  /** New friends go into this group. */
+  groupId: number | null;
+  /** The friends there were at the start are remembered: from now on, new ones are added. */
+  ready: boolean;
+  /** KakaoTalk's own number of friends at that reading. */
+  total: number;
+  /** The last reading that worked. */
+  checkedAt: number | null;
+  /** What the last try has to say. */
+  note: string;
+  /** Newest first. */
+  added: { name: string; at: number }[];
+  /** New names that need a person to look at them. They stay until they are registered or dismissed. */
+  doubtful: string[];
+};
+
+const OFF: FriendWatch = { on: false, since: 0, groupId: null, ready: false, total: 0, checkedAt: null, note: "", added: [], doubtful: [] };
+
+export function getFriendWatch(): FriendWatch {
+  try {
+    return { ...OFF, ...(JSON.parse(getSetting("friend_watch") ?? "{}") as Partial<FriendWatch>) };
+  } catch {
+    return OFF;
+  }
+}
+const change = (fields: Partial<FriendWatch>) => setSetting("friend_watch", JSON.stringify({ ...getFriendWatch(), ...fields }));
+
+export const setWatchGroup = (groupId: number | null) => change({ groupId });
+
+/** Turned on, it starts over: the friends there are then are the ones it knows. */
+export function setWatchOn(on: boolean) {
+  if (on === getFriendWatch().on) return;
+  transaction(() => {
+    if (on) db.prepare("DELETE FROM seen_friends").run();
+    change(on ? { on, since: Date.now(), ready: false, checkedAt: null, note: "", doubtful: [] } : { on, note: "", doubtful: [] });
+  });
+}
+
+/** These are not to be added: they are not new any more. */
+export function dismissDoubtful() {
+  const see = db.prepare("INSERT OR IGNORE INTO seen_friends (name) VALUES (?)");
+  transaction(() => {
+    for (const name of getFriendWatch().doubtful) see.run(name);
+    change({ doubtful: [] });
+  });
+}
+
+/** A send is announced or going out: KakaoTalk is needed for it. */
+const sendComing = () => runsWith("planned").length > 0 || runsWith("sending").length > 0;
+const mayRead = (since: number) => {
+  const watch = getFriendWatch();
+  return watch.on && watch.since === since && !isPaused() && awaySeconds() >= AWAY_SECONDS && !sendComing();
+};
+
+/** Of the watch turned on at `since`: turned on anew, it need not wait. */
+let lastTry = { since: 0, at: 0 };
+/** When the PC program was last seen busy with something else. */
+let busyAt = 0;
+
+const say = (note: string) => {
+  if (getFriendWatch().note !== note) change({ note });
+};
+const failed = (why?: string | null) => say(`지난번에는 카톡 친구 목록을 끝까지 읽지 못했습니다${why ? `: ${why}` : ""} — 잠시 뒤 다시 확인합니다.`);
+
+/** Asked again until it stops: a send has to wait for it. The Mac program ends by itself in a few seconds. */
+async function stop() {
+  for (let i = 0; i < 10; i++) {
+    await stopFriendSync().catch(() => {});
+    await sleep(POLL_MS);
+    const status = await getDaemonStatus().catch(() => null);
+    if (status && status.status !== "GetKaoFriends") return;
+  }
+}
+
+async function check() {
+  const { since, checkedAt } = getFriendWatch();
+  if (!mayRead(since)) return;
+  // abs: the clock may have been set back.
+  if ((lastTry.since === since && Math.abs(Date.now() - lastTry.at) < RETRY_MS) || (checkedAt !== null && Math.abs(Date.now() - checkedAt) < CHECK_MS)) return;
+  const before = await getDaemonStatus().catch(() => null);
+  if (!before) return say("PC 프로그램에 연결되지 않아 확인하지 못했습니다.");
+  if (before.status !== "Ready") {
+    if (KAKAO_BLOCKING_STATES.has(before.status)) say(`카카오톡이 준비되지 않아 확인하지 못했습니다: ${DAEMON_STATE_LABELS[before.status]}`);
+    else busyAt = Date.now();
+    return;
+  }
+  if (before.kakao_account === "sandboxed" || Math.abs(Date.now() - busyAt) < REST_MS) return;
+
+  const userId = upsertLocalUser();
+  const known = [...registeredNames(userId), ...seenNames(), ...getFriendWatch().doubtful];
+  if (!mayRead(since)) return;
+  lastTry = { since, at: Date.now() };
+  setReading(true);
+  try {
+    const result = await read(since, known);
+    const watch = getFriendWatch();
+    if (result && watch.on && watch.since === since) take(userId, watch, result);
+  } finally {
+    setReading(false);
+  }
+}
+
+/** The friends KakaoTalk shows now; null when the reading was refused, stopped or failed. */
+async function read(since: number, known: string[]): Promise<KakaoFriendList | null> {
+  try {
+    // Names it knows need not be looked up in KakaoTalk again (Windows): that is what takes long.
+    await startFriendSync("Start-all", undefined, [...new Set(known)]);
+  } catch (error) {
+    // No clear answer: it may have started all the same. When it is refused, what runs there is somebody else's.
+    if (!(error instanceof DaemonError && error.refused)) await stop();
+    return null;
+  }
+  let silent = 0;
+  for (;;) {
+    await sleep(POLL_MS);
+    if (!mayRead(since)) {
+      await stop();
+      return null;
+    }
+    const status = await getDaemonStatus().catch(() => null);
+    if (status === null) {
+      if (++silent >= LOST_POLLS) return null;
+      continue;
+    }
+    silent = 0;
+    if (status.status === "GetKaoFriends") {
+      // The list is read and its names are being looked up now, which can take half an hour. To remember who is there,
+      // the names as they were read will do: they are read the same way next time.
+      if (getFriendWatch().ready || typeof status.current_check_cnt !== "number") continue;
+      const list = await getSyncedFriends().catch(() => null);
+      if (list === null) continue;
+      await stop();
+      return list;
+    }
+    if (status.status !== "Ready" || status.last_error) {
+      failed(status.last_error);
+      return null;
+    }
+    return getSyncedFriends().catch(() => null);
+  }
+}
+
+/** The names read lately, and how many readings ago: one that was only missed once may be back under another name. */
+const lastNames = () => JSON.parse(getSetting("friend_watch_names") ?? "[]") as [name: string, ago: number][];
+const NAMES_KEPT_FOR = 3;
+function keepNames(friends: readonly { name: string }[], before: readonly [name: string, ago: number][]) {
+  const read = new Set(friends.map(({ name }) => name));
+  const missing = before.filter(([name, ago]) => !read.has(name) && ago + 1 < NAMES_KEPT_FOR).map(([name, ago]) => [name, ago + 1]);
+  setSetting("friend_watch_names", JSON.stringify([...[...read].map((name) => [name, 0]), ...missing]));
+}
+
+const registeredNames = (userId: number) => (db.prepare("SELECT name FROM friends WHERE user_id = ?").all(userId) as { name: string }[]).map((row) => row.name);
+const seenNames = () => (db.prepare("SELECT name FROM seen_friends").all() as { name: string }[]).map((row) => row.name);
+
+/** Remembers the friends (the first time), or registers the new ones. */
+function take(userId: number, watch: FriendWatch, result: KakaoFriendList) {
+  const friends = result.friend_list;
+  const total = result.kakao_friend_count ?? null;
+  const now = Date.now();
+  if (result.ocr_precise === false) return change({ checkedAt: now, note: "이 PC에서는 이름을 정확히 읽을 수 없어 자동으로 추가하지 않습니다. ‘카카오톡에서 불러오기’로 확인해 주세요." });
+  // No number: the reading was stopped on the way.
+  if (total === null) return failed();
+  const registered = registeredNames(userId);
+  const see = db.prepare("INSERT OR IGNORE INTO seen_friends (name) VALUES (?)");
+
+  if (!watch.ready) {
+    if (!isWhole(friends.length, result.unreadable_count ?? 0, total)) return failed(`${total}명 중 ${friends.length}명만 읽음`);
+    const here = new Set(registered);
+    const left = new Set(friends.map((friend) => friend.name).filter((name) => !here.has(name))).size;
+    transaction(() => {
+      for (const { name } of friends) see.run(name);
+      keepNames(friends, []);
+      change({ ready: true, total, checkedAt: now, doubtful: [], note: left > 0 ? `켤 때 이미 있던 카톡 친구 중 등록하지 않은 ${left}명은 추가하지 않았습니다.` : "" });
+    });
+    return;
+  }
+
+  const seen = seenNames();
+  const before = new Set([...seen, ...watch.doubtful].map(plain));
+  const here = new Set(registered.map(plain));
+  // Those of them registered by hand meanwhile are some of the friends the number went up by.
+  const byHand = new Set(friends.map((friend) => plain(friend.name)).filter((name) => here.has(name) && !before.has(name))).size;
+  const grown = Math.max(0, total - watch.total - byHand);
+  /** Names that were not looked up in KakaoTalk may be misread. */
+  const unchecked = (result.unchecked_count ?? 0) > 0;
+  const payers = currentSnapshot()?.payers ?? [];
+  const { fresh, doubtful, tooMany } = judge(friends, [...registered, ...seen, ...watch.doubtful], grown, (name) => unchecked || ["number", "misread"].includes(findPayer(name, payers)?.how ?? ""), lastNames().map(([name]) => name));
+  if (tooMany) {
+    return change({ checkedAt: now, note: `처음 보는 이름이 한꺼번에 ${fresh.length + doubtful.length}명 나와 추가하지 않았습니다. 다른 카카오톡 계정이 아닌지 확인하고 ‘카카오톡에서 불러오기’로 추가해 주세요. 추가하지 않으려면 껐다가 다시 켜 주세요.` });
+  }
+  const group = watch.groupId === null ? undefined : (db.prepare("SELECT id FROM groups WHERE id = ? AND user_id = ?").get(watch.groupId, userId) as { id: number } | undefined)?.id;
+  const lost = grown - fresh.length - doubtful.length;
+  transaction(() => {
+    const { added } = registerFriends(userId, fresh, "Honorific", group);
+    const waiting = [...watch.doubtful.filter((name) => !here.has(plain(name))), ...doubtful];
+    // Also the ones registered by hand: deleted here later, they must not come back.
+    const skip = new Set(waiting.map(plain));
+    for (const { name } of friends) if (!skip.has(plain(name))) see.run(name);
+    keepNames(friends, lastNames());
+    change({
+      total,
+      checkedAt: now,
+      note: lost > 0 ? `카톡 친구가 ${lost}명 더 늘었는데 새 이름을 찾지 못했습니다. 이미 있는 친구와 이름이 같을 수 있으니 카카오톡에서 확인해 주세요.` : "",
+      doubtful: waiting,
+      added: [...added.map((name) => ({ name, at: now })), ...watch.added].slice(0, KEPT_NAMES),
+    });
+    if (added.length > 0) console.log(`friends: ${added.length} new`);
+  });
+}
+
+const global = globalThis as unknown as { ninetalkFriends?: boolean };
+
+/** Only the desktop app starts it: it is the one that knows whether somebody is at the PC. */
+export function startFriendWatcher() {
+  if (process.env.NINETALK_AUTO !== "1" || global.ninetalkFriends) return;
+  global.ninetalkFriends = true;
+  void (async () => {
+    for (;;) {
+      try {
+        await check();
+      } catch (error) {
+        console.error("friends: check failed", error instanceof Error ? error.message : "unknown");
+      }
+      await sleep(TICK_MS);
+    }
+  })();
+}

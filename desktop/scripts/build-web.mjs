@@ -18,6 +18,8 @@ rmSync(out, { recursive: true, force: true });
 cpSync(standalone, out, { recursive: true, dereference: true });
 cpSync(path.join(web, ".next", "static"), path.join(out, ".next", "static"), { recursive: true });
 cpSync(path.join(web, "public"), path.join(out, "public"), { recursive: true });
+// The font's license asks for its text in every copy of the app.
+cpSync(path.join(web, "app", "fonts", "noto-sans-kr", "OFL.txt"), path.join(out, "OFL-NotoSansKR.txt"));
 
 // Never ship secrets or personal data: .env files (Kakao keys) and a dev database must not end up in the app.
 for (const name of readdirSync(out)) {

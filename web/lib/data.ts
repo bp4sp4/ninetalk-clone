@@ -12,6 +12,7 @@ export type Friend = {
   name: string;
   senderType: SenderType;
   memo: string;
+  /** Also the group around a subgroup they are in. */
   groupIds: number[];
   duplicateCount: number;
 };
@@ -19,6 +20,11 @@ export type Friend = {
 export type Group = {
   id: number;
   name: string;
+  /** With the group around it: "가망 › 1월". */
+  label: string;
+  /** The group this one is a subgroup of. */
+  parentId: number | null;
+  /** With everybody in its subgroups. */
   memberCount: number;
 };
 
@@ -61,13 +67,17 @@ export async function getFriends(): Promise<Friend[]> {
        FROM friends f WHERE f.user_id = ? ORDER BY f.name COLLATE NOCASE, f.id`,
     )
     .all(user.id) as FriendRow[];
+  const outer = new Map(
+    (db.prepare("SELECT id, parent_id FROM groups WHERE user_id = ? AND parent_id IS NOT NULL").all(user.id) as { id: number; parent_id: number }[]).map((row) => [row.id, row.parent_id]),
+  );
+  const withOuter = (ids: number[]) => [...new Set(ids.flatMap((id) => (outer.has(id) ? [outer.get(id)!, id] : [id])))];
 
   return rows.map((row) => ({
     id: row.id,
     name: row.name,
     senderType: row.sender_type,
     memo: row.memo,
-    groupIds: row.group_ids ? row.group_ids.split(",").map(Number) : [],
+    groupIds: row.group_ids ? withOuter(row.group_ids.split(",").map(Number)) : [],
     duplicateCount: row.dup,
   }));
 }
@@ -89,19 +99,23 @@ export async function getLastSent(): Promise<Record<string, LastSent>> {
   return Object.fromEntries(rows.map(({ name, status, day }) => [name, { day, unsure: status === "failed" }]));
 }
 
+/** Each group is followed by its subgroups. */
 export async function getGroups(): Promise<Group[]> {
   const user = await requireUser();
   const rows = db
     .prepare(
-      `SELECT g.id, g.name,
-              (SELECT count(*) FROM group_members gm WHERE gm.group_id = g.id) AS member_count
-       FROM groups g WHERE g.user_id = ? ORDER BY g.sort_order, g.id`,
+      `SELECT g.id, g.name, g.parent_id, p.name AS parent_name,
+              (SELECT count(DISTINCT m.friend_id) FROM group_members m JOIN groups c ON c.id = m.group_id WHERE g.id IN (c.id, c.parent_id)) AS member_count
+       FROM groups g LEFT JOIN groups p ON p.id = g.parent_id WHERE g.user_id = ?
+       ORDER BY coalesce(p.sort_order, g.sort_order), coalesce(p.id, g.id), p.id IS NOT NULL, g.sort_order, g.id`,
     )
-    .all(user.id) as { id: number; name: string; member_count: number }[];
+    .all(user.id) as { id: number; name: string; parent_id: number | null; parent_name: string | null; member_count: number }[];
 
   return rows.map((row) => ({
     id: row.id,
     name: row.name,
+    label: row.parent_name === null ? row.name : `${row.parent_name} › ${row.name}`,
+    parentId: row.parent_id,
     memberCount: row.member_count,
   }));
 }

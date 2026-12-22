@@ -36,6 +36,9 @@ const ROWS = [
 // MOCK_DAEMON_FAIL_AT=20 makes a sync end with last_error after 20 rows, like a real OCR failure.
 const FAIL_AT = Number(process.env.MOCK_DAEMON_FAIL_AT ?? 0);
 
+// MOCK_DAEMON_CHECK=1: looks every name up after reading the list, like the Windows program with the old KakaoTalk.
+const CHECKS = process.env.MOCK_DAEMON_CHECK === "1";
+
 let state = { status: "Ready", syncCount: 0, rowIndex: 0, timer: null, result: [], summary: null, lastError: null };
 
 function finishSync(extra = {}) {
@@ -79,10 +82,14 @@ function startSync(keyword) {
     state.rowIndex += next.length;
     state.result.push(...next.filter((row) => row.name && (!keyword || row.name.includes(keyword))));
     state.syncCount = state.result.length;
-    if (FAIL_AT > 0 && state.rowIndex >= FAIL_AT) {
+    if (state.checking !== undefined) {
+      state.checking += 1;
+      if (state.checking >= state.result.length) finishSync({ checking: undefined });
+    } else if (FAIL_AT > 0 && state.rowIndex >= FAIL_AT) {
       finishSync({ lastError: "친구 목록 스크롤이 멈췄습니다 (mock)" });
     } else if (state.rowIndex >= ROWS.length) {
-      finishSync({ summary: { expected: ROWS.length, unreadable: ROWS.filter((row) => !row.name).length } });
+      if (CHECKS) Object.assign(state, { checking: 0, summary: { expected: ROWS.length, unreadable: ROWS.filter((row) => !row.name).length } });
+      else finishSync({ summary: { expected: ROWS.length, unreadable: ROWS.filter((row) => !row.name).length } });
     }
   }, 250);
 }
@@ -129,7 +136,7 @@ createServer(async (req, res) => {
         files: TAKES_FILES,
         multi: TAKES_FILES,
         current_sync_cnt: state.syncCount,
-        current_check_cnt: null,
+        current_check_cnt: state.checking ?? null,
         current_sent_order: state.status === "SendMessage" ? sendJob.results.length : undefined,
         last_error: state.status === "GetKaoFriends" ? null : state.lastError,
       });
@@ -146,6 +153,13 @@ createServer(async (req, res) => {
     if (req.method === "GET" && pathname === "/send/result") {
       return send(res, origin, 200, { job_id: sendJob.job_id, state: sendJob.state, results: sendJob.results });
     }
+    // New KakaoTalk friends, and friends who change their name: { names: [...], rename: { from: to } }
+    if (req.method === "POST" && pathname === "/mock/friends") {
+      const { names = [], rename = {} } = await readJson(req);
+      for (const row of ROWS) row.name = rename[row.name] ?? row.name;
+      ROWS.push(...names.map((name) => ({ name })));
+      return send(res, origin, 200, { ok: true });
+    }
     if (req.method === "GET" && pathname === "/mock/jobs") return send(res, origin, 200, received);
     if (req.method === "POST" && pathname === "/send/stop") {
       sendJob.stopRequested = true;
@@ -160,7 +174,7 @@ createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/friends/synchronize") {
       const { mode, option } = await readJson(req);
       if (mode === "Stop") {
-        finishSync();
+        finishSync({ checking: undefined });
         return send(res, origin, 202, { ok: true });
       }
       if (mode !== "Start-all" && mode !== "Start-search") return send(res, origin, 400, { ok: false, error: "unknown mode" });
