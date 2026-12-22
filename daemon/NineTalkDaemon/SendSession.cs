@@ -10,6 +10,19 @@ sealed class SendSession
     /// <summary>Ctrl+V or Ctrl+T did nothing in a chat behind other windows on this PC, but did in front.</summary>
     public bool KeysNeedFront;
 
+    /// <summary>
+    /// Several photos chosen at once in the file window did not work on this PC (nothing went out): the rest of the job
+    /// sends them one by one.
+    /// </summary>
+    public bool PhotosOneByOne;
+
+    /// <summary>The most photos KakaoTalk puts in one bundle.</summary>
+    public const int BundleMax = 30;
+
+    /// <summary>What goes into the 파일 이름 box: one path, or several at once as "a" "b".</summary>
+    public static string FileNames(IReadOnlyList<string> paths) =>
+        paths.Count == 1 ? paths[0] : string.Join(" ", paths.Select(path => $"\"{path}\""));
+
     /// <summary>Set when the user pressed 중단. Looked at between two messages, never in the middle of one.</summary>
     public readonly CancellationToken Stop;
     public bool Stopping => Stop.IsCancellationRequested;

@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
 import { createSendJob } from "@/lib/actions";
-import { attachmentProblem, attachmentsProblem, formatBytes, isImageType } from "@/lib/attachments";
+import { attachmentProblem, attachmentsProblem, formatBytes, inSendOrder, isImageType, moved } from "@/lib/attachments";
 import type { Friend, Group, SenderType } from "@/lib/data";
 import { NAME_TOKEN, renderMessage } from "@/lib/message";
 import { callName } from "@/lib/payers";
@@ -35,6 +35,7 @@ const AD_FOOTER = "\n\n무료 수신거부: 이 채팅방에 '수신거부'라�
 
 /** url: a preview for images; null for other files (shown as a file card). */
 type Attachment = { file: File; url: string | null };
+const isPhoto = (attachment: Attachment) => attachment.url !== null;
 
 export function Composer({ groups, friends }: { groups: Group[]; friends: Friend[] }) {
   const { pending, notice, setNotice, run } = useAction();
@@ -76,6 +77,10 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
     setAttachments(attachments.filter((_, i) => i !== index));
   };
   const hasDocuments = attachments.some((attachment) => attachment.url === null);
+  const moveAttachment = (index: number, by: -1 | 1) => {
+    const next = moved(attachments, index, by, isPhoto);
+    if (next) setAttachments(next);
+  };
 
   const recipients = useMemo(
     () => friends.filter((friend) => extraIds.has(friend.id) || friend.groupIds.some((id) => groupIds.has(id))),
@@ -118,10 +123,12 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
     const accepted = incoming.filter((_, index) => !problems[index]);
     const tooMuch = attachmentsProblem([...attachments.map((attachment) => attachment.file), ...accepted]);
     if (tooMuch) return setNotice({ tone: "error", text: tooMuch });
-    setAttachments([
-      ...attachments,
-      ...accepted.map((file) => ({ file, url: isImageType(file.type) ? URL.createObjectURL(file) : null })),
-    ]);
+    setAttachments(
+      inSendOrder(
+        [...attachments, ...accepted.map((file) => ({ file, url: isImageType(file.type) ? URL.createObjectURL(file) : null }))],
+        isPhoto,
+      ),
+    );
     const firstProblem = problems.find(Boolean);
     if (firstProblem) setNotice({ tone: "error", text: firstProblem });
   };
@@ -323,6 +330,22 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
                       <span className="line-clamp-2 w-full text-[11px] leading-tight break-all">{attachment.file.name}</span>
                       <span className="text-[10px] text-muted">{formatBytes(attachment.file.size)}</span>
                     </div>
+                  )}
+                  {attachments.filter((other) => isPhoto(other) === isPhoto(attachment)).length > 1 && (
+                    <span className="absolute top-1 left-1 flex gap-1">
+                      {([-1, 1] as const).map((by) => (
+                        <button
+                          key={by}
+                          type="button"
+                          aria-label={`${attachment.file.name} ${by < 0 ? "앞으로" : "뒤로"}`}
+                          className="rounded-full bg-black/60 px-1.5 text-xs text-white disabled:opacity-30"
+                          disabled={!moved(attachments, index, by, isPhoto)}
+                          onClick={() => moveAttachment(index, by)}
+                        >
+                          {by < 0 ? "◀" : "▶"}
+                        </button>
+                      ))}
+                    </span>
                   )}
                   <button
                     type="button"

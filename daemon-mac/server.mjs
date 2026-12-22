@@ -55,6 +55,22 @@ const intervalFor = (interval_ms, speed_rate) =>
 // a file name: kakao-mac's `detail` is a fixed code, and nothing below logs recipients.
 // Over 1MB the file moves to daemon.log.1 (the one before is dropped), so at most about 2MB is kept.
 const LOG_FILE = path.join(STATE_DIR, "daemon.log");
+/** Written when Stop is pressed: kakao-mac starts no further message for the person in progress (--stop-file). */
+const STOP_FILE = path.join(STATE_DIR, `stop-${process.pid}`);
+const clearStop = () => {
+  try {
+    rmSync(STOP_FILE, { force: true });
+  } catch (error) {
+    log("could not clear the stop request:", error.code ?? "error");
+  }
+};
+const askStop = () => {
+  try {
+    writeFileSync(STOP_FILE, "");
+  } catch (error) {
+    log("could not ask kakao-mac to stop:", error.code ?? "error");
+  }
+};
 const MAX_LOG_BYTES = 1024 * 1024;
 
 function log(...args) {
@@ -353,6 +369,7 @@ const textsOf = (recipient) => (Array.isArray(recipient?.texts) ? recipient.text
 async function runSend({ job_id, recipients, speed_rate, interval_ms, send_mode, imageFiles, attachedFiles, image_first }) {
   busy = "SendMessage";
   job = { job_id: job_id ?? null, state: "running", results: [], stopRequested: false, wake: null };
+  clearStop();
   saveJob();
   const imagePaths = imageFiles?.paths ?? [];
   const filePaths = attachedFiles?.paths ?? [];
@@ -381,6 +398,7 @@ async function runSend({ job_id, recipients, speed_rate, interval_ms, send_mode,
       for (const file of imagePaths) args.push("--image", file);
       for (const file of filePaths) args.push("--file", file);
       if ((imagePaths.length || filePaths.length) && image_first) args.push("--image-first");
+      args.push("--stop-file", STOP_FILE);
       if (!DRY_RUN) args.push("--send");
       let out;
       inFlight = { id: recipient.id };
@@ -391,6 +409,13 @@ async function runSend({ job_id, recipients, speed_rate, interval_ms, send_mode,
         // plain failure that could be sent again; the dashboard says to check the chat.
         // (A missing kakao-mac never ran, so that one is a plain failure.)
         out = { result: "failed", error: error.detail === "binary_not_found" ? "send_failed" : "unknown_result", detail: error.detail ?? "error" };
+      }
+      if (out.result === "stopped") {
+        // Stopped before anything went out to this person: no result, so they stay waiting (like Windows).
+        inFlight = null;
+        log(`${i + 1}/${recipients.length}: 보내기 전에 중단`);
+        finalState = "stopped";
+        break;
       }
       const ok = out.result === "sent";
       // dry_run: nothing went out, so it must not be recorded as sent. input_not_empty: someone's unsent draft.
@@ -433,6 +458,7 @@ async function runSend({ job_id, recipients, speed_rate, interval_ms, send_mode,
     if (job.stopRequested && finalState === "done" && job.results.length < recipients.length) finalState = "stopped";
   } finally {
     inFlight = null;
+    clearStop();
     job.state = finalState;
     job.wake = null;
     saveJob();
@@ -575,8 +601,9 @@ const server = createServer(async (req, res) => {
       return send(res, origin, 200, { job_id: job.job_id, state: job.state, results: job.results });
     }
     if (req.method === "POST" && pathname === "/send/stop") {
-      // Finishes the recipient in progress, then stops (a running kakao-mac send is never cut off midway).
+      // The recipient in progress gets no further message (the one going out is finished), then it stops.
       job.stopRequested = true;
+      if (busy === "SendMessage") askStop();
       job.wake?.();
       return send(res, origin, 202, { ok: true });
     }
@@ -603,6 +630,7 @@ function gracefulShutdown(reason) {
   log(`종료: ${reason}`);
   shuttingDown = true;
   job.stopRequested = true;
+  if (busy === "SendMessage") askStop();
   job.wake?.();
   const exitWhenIdle = () => (queued > 0 || busy ? setTimeout(exitWhenIdle, 200) : process.exit(0));
   setTimeout(exitWhenIdle, 50);

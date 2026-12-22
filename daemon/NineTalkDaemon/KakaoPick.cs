@@ -23,6 +23,30 @@ static class KakaoNames
     public static bool Same(string title, string name) =>
         string.Concat(title.Where(c => !char.IsWhiteSpace(c))) == string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
 
+    /// <summary>
+    /// Where a chat title and a name part, for the log without either of them: how many letters agree (spaces
+    /// aside) and what kind of letter comes next on each side. Symbols get their code (an ellipsis, a full-width
+    /// bracket, an invisible mark), letters only their kind.
+    /// </summary>
+    public static string Difference(string title, string name)
+    {
+        string a = string.Concat(title.Where(c => !char.IsWhiteSpace(c))), b = string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
+        int same = 0;
+        while (same < a.Length && same < b.Length && a[same] == b[same]) same++;
+        static string Kind(string text, int at)
+        {
+            if (at >= text.Length) return "끝";
+            char c = text[at];
+            if (c >= '가' && c <= '힣') return "한글";
+            if (c >= '0' && c <= '9') return "숫자";
+            if (c < 128 && char.IsLetter(c)) return "영문";
+            // Full-width letters and digits (Ａ, １) look like the plain ones: their code tells them apart.
+            if (char.IsLetter(c) && (c < '\uFF00' || c > '\uFFEF')) return "다른 글자";
+            return $"기호 U+{(int)c:X4}";
+        }
+        return $"공백 빼고 앞 {same}자 같음, 다음: 제목 {Kind(a, same)} / 이름 {Kind(b, same)}";
+    }
+
     static readonly Regex Label = new(@"^[^)\]）】\s0-9]*[)\]）】]\s*", RegexOptions.Compiled);
     static readonly Regex Relative = new(@"^\s*(어머니|아버지|어머|아버|부모|엄마|아빠|남편|아내|보호자|학부모|이모|삼촌|언니|오빠|누나|형|동생|딸|아들|친구|소개|지인)", RegexOptions.Compiled);
 
