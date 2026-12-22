@@ -65,13 +65,18 @@ static class QtFriendReader
     static QtKakao.Item? Tab(QtKakao kakao, string[] names) =>
         kakao.Shown(ControlType.TabItem).Where(item => names.Contains(item.Name)).Select(item => (QtKakao.Item?)item).FirstOrDefault();
 
-    static string[]? SelectedTab(QtKakao kakao)
+    internal static string[]? SelectedTab(QtKakao kakao)
     {
         foreach (var names in new[] { ChatTab, MoreTab })
             if (Tab(kakao, names) is { } tab && tab.Element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var pattern)
                 && ((SelectionItemPattern)pattern).Current.IsSelected)
                 return names;
         return null;
+    }
+
+    internal static void OpenTab(QtKakao kakao, string[] names)
+    {
+        if (Tab(kakao, names) is { } tab) kakao.Click(tab.Box);
     }
 
     internal static async Task OpenFriendTabAsync(QtKakao kakao, CancellationToken ct)

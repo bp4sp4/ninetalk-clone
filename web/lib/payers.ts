@@ -1,6 +1,7 @@
 // Which KakaoTalk friend is which student who paid on the SD site. Staff save friends as "등사복)홍길동 1234 고졸 당근":
 // what they study, name, last four digits of the phone, notes (often who introduced them).
-export type Payer = { id: number; name: string; last4: string };
+/** mid4: the middle four digits, where they are known. Some staff save friends with those: "홍길동5678/당근/고졸". */
+export type Payer = { id: number; name: string; last4: string; mid4?: string };
 
 /**
  * sure: name and number are the same. name: the name is the same and there is no number to compare.
@@ -12,6 +13,8 @@ export type PayerMatch = { payer: Payer; how: "sure" | "name" | "number" | "misr
 const LETTER = /\p{L}/u;
 /** Right after the name, with no word between ("홍길동 어머니 1234" is not 홍길동): 1234, 010-5678-1234. */
 const NUMBER_AFTER = /^[^\p{L}\d]*(?:01\d[- ]?\d{3,4}[- ]?)?(\d{4})(?!\d)/u;
+/** Middle and last four digits: 010-5678-1234, 5678-1234. */
+const BOTH_AFTER = /^[^\p{L}\d]*(01\d[- ]?)?(\d{4})[- ]?(\d{4})(?!\d)/u;
 const NUMBER_BEFORE = /(?<!\d)(\d{4})[^\p{L}\d]*$/u;
 
 const plain = (text: string) => text.normalize("NFC").toLowerCase().trim();
@@ -57,7 +60,7 @@ function inOrder(a: string, b: string): number {
   return row[b.length];
 }
 
-function compare({ text, label }: Label, { name: payerName, last4 }: Payer): PayerMatch["how"] | null {
+function compare({ text, label }: Label, { name: payerName, last4, mid4 = "" }: Payer): PayerMatch["how"] | null {
   const name = plain(payerName);
   if (!name) return null;
   let best: "name" | "number" | "misread" | null = null;
@@ -69,15 +72,23 @@ function compare({ text, label }: Label, { name: payerName, last4 }: Payer): Pay
     // Behind another word it may be who introduced this friend.
     const first = !LETTER.test(before) || text.length - label.length === at;
     const number = NUMBER_AFTER.exec(after)?.[1];
-    const sameNumber = last4 !== "" && (number ?? NUMBER_BEFORE.exec(before)?.[1]) === last4;
-    if (first) return sameNumber ? "sure" : number && last4 ? "number" : "name";
+    const [, area, middle, end] = BOTH_AFTER.exec(after) ?? [];
+    const one = number ?? NUMBER_BEFORE.exec(before)?.[1];
+    const both = middle === mid4 && end === last4;
+    // A whole number has to be the same in both parts.
+    const whole = mid4 !== "" && middle !== undefined;
+    const sameNumber = last4 !== "" && (whole ? both : one !== undefined && (one === last4 || one === mid4));
+    // "1234 2026": the last four digits and a year, or somebody else with 010-1234-2026. A person has to look.
+    if (first && whole && !both && !area && (middle === last4 || middle === mid4)) return "misread";
+    if (first) return sameNumber ? "sure" : (number || whole) && last4 ? "number" : "name";
     if (sameNumber) best = "misread";
   }
   if (best) return best;
-  const number = last4 && label.includes(last4) ? new RegExp(`(?<!\\d)${last4}(?!\\d)`).exec(label) : null;
-  if (!number) return null;
-  const read = label.slice(0, number.index).replace(/\s/g, "");
-  return inOrder(name.replace(/\s/g, ""), read) * 2 >= name.length ? "misread" : null;
+  for (const wanted of [last4, mid4]) {
+    const number = wanted && label.includes(wanted) ? new RegExp(`(?<!\\d)${wanted}(?!\\d)`).exec(label) : null;
+    if (number && inOrder(name.replace(/\s/g, ""), label.slice(0, number.index).replace(/\s/g, "")) * 2 >= name.length) return "misread";
+  }
+  return null;
 }
 
 const ORDER = ["sure", "name", "number", "misread"] as const;
@@ -94,14 +105,23 @@ export function findPayer(kakaoName: string, payers: Payer[]): PayerMatch | null
 }
 
 /** For each person, the friends whose KakaoTalk name is like theirs. */
-export function matchesOf(people: readonly { name: string; last4: string }[], friendNames: readonly string[]): { kakaoName: string; how: PayerMatch["how"] }[][] {
+export function matchesOf(people: readonly { name: string; last4: string; mid4?: string }[], friendNames: readonly string[]): { kakaoName: string; how: PayerMatch["how"] }[][] {
   const friends = friendNames.map((kakaoName) => ({ kakaoName, label: labelOf(kakaoName) }));
-  return people.map(({ name, last4 }) =>
-    friends.flatMap(({ kakaoName, label }) => {
-      const how = compare(label, { id: 0, name, last4 });
+  // Thousands of people and of friends: only friends with the name or one of the numbers in theirs are looked at closely.
+  const byNumber = new Map<string, Set<number>>();
+  friends.forEach(({ label }, index) => {
+    for (const number of label.text.match(/(?<!\d)\d{4}(?!\d)/g) ?? []) byNumber.set(number, (byNumber.get(number) ?? new Set()).add(index));
+  });
+  return people.map(({ name, last4, mid4 = "" }) => {
+    const wanted = plain(name);
+    if (!wanted) return [];
+    const numbers = [byNumber.get(last4), byNumber.get(mid4)];
+    return friends.flatMap(({ kakaoName, label }, index) => {
+      if (!label.text.includes(wanted) && !numbers.some((having) => having?.has(index))) return [];
+      const how = compare(label, { id: 0, name, last4, mid4 });
       return how ? [{ kakaoName, how }] : [];
-    }),
-  );
+    });
+  });
 }
 
 /** Said right after the name, it is somebody else: "홍길동 어머니". */

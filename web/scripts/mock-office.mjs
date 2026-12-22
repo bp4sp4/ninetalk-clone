@@ -58,7 +58,7 @@ const payersOf = (staff) => [...new Map(STUDENTS[staff].map((c) => [c.studentId,
 const attended = [[7, 1], [12, 2], [13, 1]];
 
 /** The 영업팀 workspace's "내 담당". The friends are those of mock-daemon. */
-const lead = (name, last4, rows, agreed = true) => ({ name, last4, agreed, rows: rows.map(([id, kind, status, next = null]) => ({ id, kind, status, next })) });
+const lead = (name, last4, rows, agreed = true, mid4 = "") => ({ name, last4, mid4, agreed, rows: rows.map(([id, kind, status, next = null]) => ({ id, kind, status, next })) });
 const LEADS = {
   staff1: [
     lead("홍길동", "1234", [["h1", "hakjeom", "상담완료-높음", day(0)], ["c1", "cert", "결제대기"]]),
@@ -66,6 +66,9 @@ const LEADS = {
     lead("이서연", "", [["p1", "nationwide", "상담중"]]),
     lead("박가망", "4321", [["h3", "hakjeom", "부재중/추후통화", day(-1)]], false),
     lead("최없음", "9999", [["h4", "hakjeom", "상담완료-중간"]], false),
+    lead("새친구", "8888", [["h5", "hakjeom", "상담대기"]], true, "7777"), // POST /mock/friends to mock-daemon: "새친구7777/당근/고졸"
+    // MOCK_OFFICE_PEOPLE=1400: a real staff member's list, saved in KakaoTalk with the middle number.
+    ...Array.from({ length: Number(process.env.MOCK_OFFICE_PEOPLE ?? 0) }, (_, i) => lead(`${"김이박최정강조윤장임"[i % 10]}${"가나다라마바사아자차카타파하"[i % 14]}${"가나다라마바사아자차카타파하"[Math.floor(i / 14) % 14]}`, String(1000 + ((i * 37) % 9000)), [[`m${i}`, "hakjeom", "등록완료"]], true, String(1000 + ((i * 53 + 7) % 9000)))),
     ...Array.from({ length: 120 }, (_, i) => lead(`담당${String.fromCharCode(0xac00 + i * 28)}`, String(2000 + i), [[`h${100 + i}`, "hakjeom", i % 3 ? "등록완료" : "취소"]])),
   ],
   staff2: [lead("타담당가망", "1111", [["h900", "hakjeom", "상담대기"]])],

@@ -95,11 +95,11 @@ export function dismissDoubtful() {
 }
 
 /** The group new friends go into, when it is still there. */
-const groupOf = (userId: number, { groupId }: FriendWatch) =>
+export const groupOf = (userId: number, { groupId }: FriendWatch) =>
   groupId === null ? undefined : (db.prepare("SELECT id FROM groups WHERE id = ? AND user_id = ?").get(groupId, userId) as { id: number } | undefined)?.id;
 
 /** A send is announced or going out: KakaoTalk is needed for it. */
-const sendComing = () => runsWith("planned").length > 0 || runsWith("sending").length > 0;
+export const sendComing = () => runsWith("planned").length > 0 || runsWith("sending").length > 0;
 /** asked: the press of "지금 확인" it is for, or 0; it may go on until that is taken back. */
 const mayRead = (since: number, asked: number) => {
   const watch = getFriendWatch();

@@ -17,6 +17,8 @@ sealed class FriendSync
     string? lastError;
     bool exact;
     int? checkedCount;
+    /// <summary>How many people of a <see cref="Search"/> were looked up; null when the list is read.</summary>
+    int? searched;
 
     public event Action<string>? Log;
 
@@ -31,7 +33,7 @@ sealed class FriendSync
     {
         lock (gate)
         {
-            if (running is not null) return ("GetKaoFriends", count, checkedCount, null, null);
+            if (running is not null) return ("GetKaoFriends", count, searched ?? checkedCount, null, null);
         }
         var (state, account) = AnyKakao.Detect(out _, out _);
         return (state.ToString(), count, null, lastError, account);
@@ -47,7 +49,8 @@ sealed class FriendSync
     }
 
     /// <summary>Starts a read. Returns null when started, otherwise the status that prevents it.</summary>
-    public string? TryStart(string keyword, IReadOnlyCollection<string> known)
+    /// <param name="find">Not the list: these people are looked up in KakaoTalk's search, each by several texts until one finds somebody.</param>
+    public string? TryStart(string keyword, IReadOnlyCollection<string> known, IReadOnlyList<List<string>>? find = null)
     {
         lock (Starting)
         lock (gate)
@@ -64,9 +67,10 @@ sealed class FriendSync
             summary = null;
             lastError = null;
             checkedCount = null;
+            searched = find is null ? null : 0;
             exact = qt is not null;
             var knownNames = known.Where(n => !string.IsNullOrWhiteSpace(n)).ToHashSet(StringComparer.Ordinal);
-            _ = Task.Run(() => Run(kakao, qt, keyword, knownNames, cts));
+            _ = Task.Run(() => Run(kakao, qt, keyword, knownNames, find, cts));
             return null;
         }
     }
@@ -78,7 +82,7 @@ sealed class FriendSync
 
     static string Plain(string name) => string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
 
-    async Task Run(KakaoWindow? kakao, QtKakao? qt, string keyword, IReadOnlySet<string> known, CancellationTokenSource cts)
+    async Task Run(KakaoWindow? kakao, QtKakao? qt, string keyword, IReadOnlySet<string> known, IReadOnlyList<List<string>>? find, CancellationTokenSource cts)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
         using var file = new StreamWriter(LogPath, append: false) { AutoFlush = true };
@@ -89,7 +93,7 @@ sealed class FriendSync
         }
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        Write(keyword.Length == 0 ? "친구 목록 읽기 시작" : $"친구 검색 '{keyword}' 시작");
+        Write(find is not null ? $"카카오톡 검색으로 {find.Count}명 찾기 시작" : keyword.Length == 0 ? "친구 목록 읽기 시작" : $"친구 검색 '{keyword}' 시작");
         try
         {
             if (qt is not null) Write("새 카카오톡: 이름을 글자 그대로 읽음");
@@ -107,9 +111,58 @@ sealed class FriendSync
                 if (keyword.Length > 0 && !(friend.Guess?.Candidates ?? new[] { friend.Name }).Any(name => Plain(name).Contains(Plain(keyword), StringComparison.OrdinalIgnoreCase))) return;
                 lock (gate) { result.Add(friend); count = result.Count; }
             }
-            var done = qt is not null
+            var done = find is not null ? await FindAsync(find) : qt is not null
                 ? await QtFriendReader.ReadAsync(qt, Add, cts.Token, Write)
                 : await FriendListReader.ReadAsync(kakao!, Add, CheckAsync, cts.Token, Write);
+
+            async Task<ReadSummary> FindAsync(IReadOnlyList<List<string>> people)
+            {
+                int unreadable = 0;
+                ReadSummary Found() => new(count, null, unreadable, 0);
+                if (qt is not null)
+                {
+                    var sender = new QtSender(qt, new SendSession(Write, cts.Token));
+                    await sender.WhileSearchingAsync(() => LookUpAsync(sender.FindAsync));
+                }
+                else
+                {
+                    await FriendListReader.OnFriendTabAsync(kakao!, async () =>
+                    {
+                        using (var search = new FriendSearch(kakao!, cts.Token)) await LookUpAsync(search.FindAsync);
+                        // What was read off the screen is looked up as a whole, like the names of the list.
+                        await CheckAsync(Found());
+                    }, cts.Token);
+                }
+                return Found();
+
+                async Task LookUpAsync(Func<string, Task<List<FriendName?>>> search)
+                {
+                    // Friends who should be there first: a search that does not answer would say of everybody that they are not.
+                    bool works = known.Count == 0;
+                    foreach (var name in known.Take(3))
+                        if (works = (await search(name)).Count > 0) break;
+                    foreach (var texts in people)
+                    {
+                        foreach (var text in texts)
+                        {
+                            var hits = await search(text);
+                            unreadable += hits.Count(hit => hit is null);
+                            // The same friend may come up for two people: only as often as one search shows the name.
+                            foreach (var same in hits.OfType<FriendName>().GroupBy(hit => hit.Name))
+                            {
+                                int here;
+                                lock (gate) here = result.Count(friend => friend.Name == same.Key);
+                                foreach (var friend in same.Skip(here)) Add(friend);
+                            }
+                            works |= hits.Count > 0;
+                            // Not what is still there from the search before.
+                            if (hits.Any(hit => hit is null || (hit.Guess?.Candidates ?? new[] { hit.Name }).Any(name => Plain(name).Contains(Plain(text), StringComparison.Ordinal)))) break;
+                        }
+                        lock (gate) searched++;
+                    }
+                    if (!works) throw new InvalidOperationException("카카오톡 검색에 이미 등록된 친구도 나오지 않습니다. 카카오톡 창을 확인한 뒤 다시 시도해 주세요.");
+                }
+            }
 
             async Task CheckAsync(ReadSummary read)
             {

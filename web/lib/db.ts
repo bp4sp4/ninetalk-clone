@@ -118,7 +118,15 @@ CREATE TABLE IF NOT EXISTS office_links (
   row_id     TEXT PRIMARY KEY,
   kakao_name TEXT NOT NULL,
   -- The friend was removed or renamed here since. A friend of that name later may be somebody else.
-  gone       INTEGER NOT NULL DEFAULT 0
+  gone       INTEGER NOT NULL DEFAULT 0,
+  -- Tied by itself, because name and number are the same.
+  auto       INTEGER NOT NULL DEFAULT 0
+);
+-- Ties staff took back: never made again by itself.
+CREATE TABLE IF NOT EXISTS office_refused (
+  row_id     TEXT NOT NULL,
+  kakao_name TEXT NOT NULL,
+  PRIMARY KEY (row_id, kakao_name)
 );
 CREATE TRIGGER IF NOT EXISTS office_links_removed AFTER DELETE ON friends BEGIN
   UPDATE office_links SET gone = 1 WHERE kakao_name = OLD.name AND NOT EXISTS (SELECT 1 FROM friends WHERE name = OLD.name);
@@ -219,6 +227,9 @@ function migrate(conn: DatabaseSync) {
   const linkColumns = conn.prepare("PRAGMA table_info(office_links)").all() as { name: string }[];
   if (!linkColumns.some((column) => column.name === "gone")) {
     conn.exec("ALTER TABLE office_links ADD COLUMN gone INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!linkColumns.some((column) => column.name === "auto")) {
+    conn.exec("ALTER TABLE office_links ADD COLUMN auto INTEGER NOT NULL DEFAULT 0");
   }
 }
 

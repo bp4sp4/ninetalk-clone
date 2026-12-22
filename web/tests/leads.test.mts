@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchLeads, parseLeads, quickChecks, type Lead } from "../lib/leads.ts";
+import { matchLeads, parseLeads, quickChecks, searchTexts, type Lead } from "../lib/leads.ts";
 
 let id = 0;
-const lead = (name: string, last4 = "", rowIds = [`h${++id}`]): Lead => ({ name, last4, agreed: true, rows: rowIds.map((row) => ({ id: row, kind: "hakjeom", status: "상담대기", next: null })) });
+const lead = (name: string, last4 = "", rowIds = [`h${++id}`], mid4 = ""): Lead => ({ name, last4, mid4, agreed: true, rows: rowIds.map((row) => ({ id: row, kind: "hakjeom", status: "상담대기", next: null })) });
 const states = (leads: Lead[], friends: string[], links = new Map<string, string>()) => matchLeads(leads, friends, links);
 
 test("name and number the same: sure, but only when nobody else fits", () => {
@@ -57,9 +57,35 @@ test("two who have the same friend can be told apart again", () => {
   ]);
 });
 
-test("a friend who was gone and is back has to be looked at again", () => {
-  const links = new Map([["h4", "홍길동 1234"]]);
-  assert.deepEqual(matchLeads([lead("홍길동", "1234", ["h4"])], ["홍길동 1234"], links, new Set(["홍길동 1234"])), [{ state: "maybe", lost: "홍길동 1234", candidates: [{ kakaoName: "홍길동 1234", alike: "same" }] }]);
+test("a friend who was gone and is back has to be looked at again, unless name and number say who it is", () => {
+  assert.deepEqual(matchLeads([lead("홍길동", "1234", ["h4"])], ["길동이"], new Map([["h4", "길동이"]]), new Set(["길동이"])), [{ state: "maybe", lost: "길동이", candidates: [] }]);
+  assert.deepEqual(matchLeads([lead("홍길동", "1234", ["h4"])], ["홍길동 1234"], new Map([["h4", "홍길동 1234"]]), new Set(["홍길동 1234"])), [{ state: "sure", kakaoName: "홍길동 1234" }]);
+  // Staff only wrote the KakaoTalk name anew.
+  assert.deepEqual(states([lead("홍길동", "1234", ["h4"], "5678")], ["등)홍길동5678/당근/대졸"], new Map([["h4", "홍길동5678/당근"]])), [{ state: "sure", kakaoName: "등)홍길동5678/당근/대졸" }]);
+});
+
+test("the middle number says who it is as well as the last one", () => {
+  const who = (friend: string, mid4 = "5678") => states([lead("홍길동", "1234", undefined, mid4)], [friend])[0].state;
+  for (const friend of ["홍길동5678/당근/사복.심리/대졸", "등)홍길동5678/당근", "홍길동 1234", "홍길동 010-5678-1234", "홍길동 5678-1234", "홍길동 56781234", "5678 홍길동"]) assert.equal(who(friend), "sure", friend);
+  // Somebody else of that name: not even offered, there would be hundreds.
+  for (const friend of ["홍길동9999/당근/고졸", "홍길동 010-9999-1234", "홍길동 010-1111-5678", "홍길동 5555-9999"]) assert.equal(who(friend), "none", friend);
+  // 010-1234-9999 is somebody else, "1234 2026" may be a year: never by itself.
+  for (const friend of ["홍길동 1234-9999", "홍길동 1234 9999", "홍길동12349999", "홍길동 5678 2026"]) assert.equal(who(friend), "maybe", friend);
+  assert.equal(who("홍길동9999/당근/고졸", ""), "maybe");
+  for (const friend of ["홍길동5678 어머니", "김철수1111 (소개)홍길동5678", "홍길동/당근"]) assert.equal(who(friend), "maybe", friend);
+  // One has it in the middle, the other at the end.
+  assert.deepEqual(states([lead("홍길동", "1234", undefined, "5678"), lead("홍길동", "5678", undefined, "1111")], ["홍길동5678"]).map((match) => match.state), ["maybe", "maybe"]);
+});
+
+test("a tie that staff took back is not made again", () => {
+  assert.deepEqual(matchLeads([lead("홍길동", "1234", ["h7"])], ["홍길동 1234"], new Map(), new Set(), new Set(["h7 홍길동 1234"])), [{ state: "none" }]);
+});
+
+test("friends are looked up the way staff write their names", () => {
+  const leads = [lead("홍길동", "1234", undefined, "5678"), lead("김철수", "1111", undefined, "2222"), lead("이영희", "3333")];
+  assert.deepEqual(leads.map(searchTexts(leads, [])), [["홍길동5678", "홍길동1234", "홍길동 5678", "홍길동 1234"], ["김철수2222", "김철수1111", "김철수 2222", "김철수 1111"], ["이영희3333", "이영희 3333"]]);
+  assert.deepEqual(searchTexts(leads, ["홍길동 1234 고졸"])(leads[1])[0], "김철수 1111");
+  assert.deepEqual(searchTexts(leads, ["등)홍길동5678/당근"])(leads[1])[0], "김철수2222");
 });
 
 test("a second friend of the linked name: it has to be looked at again", () => {
@@ -68,7 +94,7 @@ test("a second friend of the linked name: it has to be looked at again", () => {
 
 test("looked over at once: ticked together only when nobody else could be meant", () => {
   const quick = (leads: Lead[], friends: string[], links = new Map<string, string>()) => quickChecks(leads, states(leads, friends, links), friends).map(({ index, kind, candidates }) => `${index} ${kind} ${candidates.map((one) => one.kakaoName).join(", ")}`);
-  assert.deepEqual(quick([lead("홍길동", "1234"), lead("김철수", "5555"), lead("이영희", "7777"), lead("박민수", "1111")], ["홍길동 1234", "김철수 고졸", "이영회 7777", "박민수 2222"]), ["0 sure 홍길동 1234", "1 name 김철수 고졸", "2 near 이영회 7777", "3 pick 박민수 2222"]);
+  assert.deepEqual(quick([lead("홍길동", "1234"), lead("김철수", "5555"), lead("이영희", "7777"), lead("박민수", "1111")], ["홍길동 1234", "김철수 고졸", "이영회 7777", "박민수 2222"]), ["1 name 김철수 고졸", "2 near 이영회 7777", "3 pick 박민수 2222"]);
   // Two people of that name, or two friends: a person chooses.
   assert.deepEqual(quick([lead("김철수", "5555"), lead("김철수", "6666")], ["김철수"]), ["0 pick 김철수", "1 pick 김철수"]);
   assert.deepEqual(quick([lead("김철수", "5555")], ["김철수 고졸", "김철수 당근"]), ["0 pick 김철수 고졸, 김철수 당근"]);
@@ -83,7 +109,7 @@ test("looked over at once: ticked together only when nobody else could be meant"
   for (const friend of ["김철수 고졸 5555", "5555 김철수", "김철수 010-1234-5555", "김철수 ５５５５", "김철수 55555"]) assert.deepEqual(quick([lead("김철수", "6666")], [friend]), [`0 pick ${friend}`]);
   assert.deepEqual(quick([lead("김철수")], ["김철수 5555"]), ["0 pick 김철수 5555"]);
   // The friend is surely somebody else, or was linked to another friend before.
-  assert.deepEqual(quick([lead("홍길동", "1234"), lead("홍길동")], ["홍길동 1234"]), ["0 sure 홍길동 1234"]);
+  assert.deepEqual(quick([lead("홍길동", "1234"), lead("홍길동")], ["홍길동 1234"]), []);
   assert.deepEqual(quick([lead("김철수", "5555", ["h6"])], ["김철수"], new Map([["h6", "철수"]])), ["0 pick 김철수"]);
 });
 

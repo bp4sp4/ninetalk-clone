@@ -141,6 +141,9 @@ export const getDaemonStatus = () => call<DaemonStatus>("/status", undefined, 30
 export const startFriendSync = (mode: Exclude<SyncMode, "Stop">, keyword?: string, known?: string[]) =>
   call<{ ok: boolean }>("/friends/synchronize", { method: "POST", body: JSON.stringify({ mode, option: keyword, known }) });
 
+/** Looks people up in KakaoTalk's friend search, each by several texts until one finds somebody; getSyncedFriends() then has them. 400: cannot (Mac). */
+export const findFriends = (texts: string[][], known: string[]) => call<{ ok: boolean }>("/friends/synchronize", { method: "POST", body: JSON.stringify({ mode: "Find", texts, known }) });
+
 export const stopFriendSync = () =>
   call<{ ok: boolean }>("/friends/synchronize", { method: "POST", body: JSON.stringify({ mode: "Stop" }) });
 

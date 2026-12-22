@@ -1,9 +1,10 @@
 import { Suspense } from "react";
 import { PageHeader, PanelSkeleton } from "@/components/page-header";
+import { findNow } from "@/lib/auto/find";
 import { localDate } from "@/lib/auto/schedule";
 import { getFriends } from "@/lib/data";
-import { matchLeads, quickChecks } from "@/lib/leads";
-import { freshLeads, goneNames, leadLinks, leadsProblem } from "@/lib/office-leads";
+import { quickChecks } from "@/lib/leads";
+import { freshLeads, leadsProblem, linkSure } from "@/lib/office-leads";
 import { currentSnapshot, messagedToday } from "@/lib/students";
 import { NoLeads } from "./no-leads";
 import { OfficeView } from "./office-view";
@@ -13,7 +14,8 @@ async function OfficePanel() {
   const list = await freshLeads();
   if (!list) return <NoLeads reason={leadsProblem()} />;
   const names = friends.map((friend) => friend.name);
-  const matches = matchLeads(list.people, names, leadLinks(), goneNames());
+  const matches = linkSure(list, names);
+  const friendOf = new Map(friends.map((friend) => [friend.name, friend]));
   const messaged = messagedToday().names;
   const received = new Date(list.fetchedAt);
   const today = localDate(new Date());
@@ -21,13 +23,14 @@ async function OfficePanel() {
     <OfficeView
       people={list.people.map((lead, index) => {
         const match = matches[index];
-        const friend = match.state === "linked" ? friends.find((item) => item.name === match.kakaoName) : undefined;
-        return { ...lead, key: lead.rows[0].id, match, friendId: friend?.id ?? null, busy: (friend && messaged.get(friend.name)) ?? null };
+        const friend = match.state === "linked" ? friendOf.get(match.kakaoName) : undefined;
+        return { ...lead, key: lead.rows[0].id, match, friendId: friend?.id ?? null, auto: match.state === "linked" && match.auto === true, busy: (friend && messaged.get(friend.name)) ?? null };
       })}
       checks={quickChecks(list.people, matches, names).map(({ index, ...check }) => ({ ...check, key: list.people[index].rows[0].id }))}
       friendNames={[...new Set(names)]}
       received={`${localDate(received) === today ? "" : `${received.getMonth() + 1}/${received.getDate()} `}${received.toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" })}`}
       problem={leadsProblem()}
+      finding={findNow()}
       today={today}
       writePage={currentSnapshot() ? "/students" : "/compose"}
     />

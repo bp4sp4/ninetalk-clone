@@ -1,13 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ALIKE, LEAD_KINDS, type Candidate, type QuickKind } from "@/lib/leads";
+import { ALIKE, LEAD_KINDS, numberOf, type Candidate, type QuickKind } from "@/lib/leads";
 import type { Person } from "./office-view";
 
 export type Check = { person: Person; kind: QuickKind; candidates: Candidate[] };
 
 const GROUPS: { kind: QuickKind; title: string; note: string }[] = [
-  { kind: "sure", title: "이름과 번호가 모두 같아요", note: "미리 골라 두었어요. 아닌 사람만 빼 주세요." },
   { kind: "near", title: "번호는 같은데 이름이 조금 달라요", note: "번호만 우연히 같은 다른 사람일 수 있어요. 한 명씩 보고 골라 주세요." },
   { kind: "name", title: "이름만 같아요", note: "번호를 맞춰 볼 수 없었어요. 동명이인일 수 있으니 쭉 훑어보고 골라 주세요." },
   { kind: "pick", title: "누구인지 골라 주세요", note: "비슷한 친구가 여럿이거나 번호가 달라요. 맞는 카톡 이름을 누르고, 없으면 그냥 두세요." },
@@ -16,9 +15,7 @@ const GROUPS: { kind: QuickKind; title: string; note: string }[] = [
 /** Everybody who may be a KakaoTalk friend in one list, to tie them all with one button. */
 export function QuickCheckSheet({ checks, pending, error, onLink, onClose }: { checks: Check[]; pending: boolean; /** Why linking did not work: what is chosen stays. */ error: string | null; onLink: (links: { rowId: string; kakaoName: string }[]) => void; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [picked, setPicked] = useState<ReadonlyMap<string, { kakaoName: string; kind: QuickKind }>>(
-    () => new Map(checks.flatMap(({ person, kind, candidates }) => (kind === "sure" ? [[person.key, { kakaoName: candidates[0].kakaoName, kind }] as const] : []))),
-  );
+  const [picked, setPicked] = useState<ReadonlyMap<string, { kakaoName: string; kind: QuickKind }>>(new Map());
   /** Person -> the friend chosen for them. Only what still holds: friends may have changed since, seen when linking failed. */
   const chosen = new Map(
     checks.flatMap(({ person, kind, candidates }) => {
@@ -53,7 +50,7 @@ export function QuickCheckSheet({ checks, pending, error, onLink, onClose }: { c
   const heldByOther = ({ person, candidates }: Check) => (holder.get(candidates[0].kakaoName) ?? person.key) !== person.key;
   const who = ({ person }: Check) => (
     <span className="min-w-0 flex-1 basis-56">
-      <b className="text-base">{person.name}</b> <span className="text-sm text-muted">{person.last4 || "번호 없음"}</span>
+      <b className="text-base">{person.name}</b> <span className="text-sm text-muted">{numberOf(person) || "번호 없음"}</span>
       <span className="block text-sm text-body">{person.rows.map((row) => `${LEAD_KINDS[row.kind]} ${row.status}`).join(" · ")}</span>
     </span>
   );
@@ -82,7 +79,7 @@ export function QuickCheckSheet({ checks, pending, error, onLink, onClose }: { c
                     </h3>
                     <p className="text-sm text-muted">{note}</p>
                   </div>
-                  {(kind === "sure" || kind === "name") && (
+                  {kind === "name" && (
                     <button type="button" className="btn min-h-9 px-3 text-sm" onClick={() => choose(some, ({ candidates }) => (allTicked ? null : candidates[0].kakaoName))}>
                       {allTicked ? "모두 빼기" : "모두 선택"}
                     </button>

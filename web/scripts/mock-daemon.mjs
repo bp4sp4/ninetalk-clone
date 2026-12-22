@@ -94,6 +94,20 @@ function startSync(keyword) {
   }, 250);
 }
 
+// Looks people up like the Windows program, one per tick. MOCK_DAEMON_FIND=0: cannot, like the Mac program.
+function startFind(texts) {
+  state = { status: "GetKaoFriends", syncCount: 0, rowIndex: 0, timer: null, result: [], summary: null, lastError: null, checking: 0 };
+  state.timer = setInterval(() => {
+    for (const text of texts[state.checking]) {
+      const hits = ROWS.filter((row) => row.name?.includes(text) && !state.result.includes(row));
+      state.result.push(...hits);
+      if (hits.length > 0) break;
+    }
+    state.syncCount = state.result.length;
+    if (++state.checking >= texts.length) finishSync({ checking: undefined, summary: { expected: null, unreadable: 0 } });
+  }, 250);
+}
+
 function send(res, origin, code, body) {
   const headers = { "Content-Type": "application/json; charset=utf-8" };
   if (origin && ALLOWED_ORIGINS.has(origin)) {
@@ -172,9 +186,14 @@ createServer(async (req, res) => {
       return setTimeout(() => process.exit(0), 50);
     }
     if (req.method === "POST" && pathname === "/friends/synchronize") {
-      const { mode, option } = await readJson(req);
+      const { mode, option, texts } = await readJson(req);
       if (mode === "Stop") {
         finishSync({ checking: undefined });
+        return send(res, origin, 202, { ok: true });
+      }
+      if (mode === "Find" && process.env.MOCK_DAEMON_FIND !== "0") {
+        if (state.status !== "Ready") return send(res, origin, 409, { ok: false, status: state.status });
+        startFind(texts);
         return send(res, origin, 202, { ok: true });
       }
       if (mode !== "Start-all" && mode !== "Start-search") return send(res, origin, 400, { ok: false, error: "unknown mode" });

@@ -6,12 +6,13 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { NoticeBar } from "@/components/notice-bar";
 import { PickedOutside } from "@/components/picked-outside";
 import { useAction } from "@/components/use-action";
-import { ALIKE, LEAD_KINDS, type Lead, type LeadKind, type LeadMatch, type QuickCheck } from "@/lib/leads";
-import { reloadLeads, saveLeadLinks } from "@/lib/office-actions";
+import { ALIKE, LEAD_KINDS, numberOf, type Lead, type LeadKind, type LeadMatch, type QuickCheck } from "@/lib/leads";
+import { findNewFriends, reloadLeads, saveLeadLinks } from "@/lib/office-actions";
 import { putPick, useSent } from "@/lib/pick";
+import { FindFriendsCard, useFinding, type Finding } from "./find-friends";
 import { QuickCheckSheet } from "./quick-check";
 
-export type Person = Lead & { key: string; match: LeadMatch; /** Of the linked friend. */ friendId: number | null; /** Why not to write again without a look. */ busy: string | null };
+export type Person = Lead & { key: string; match: LeadMatch; /** Of the linked friend. */ friendId: number | null; /** Tied by itself, because name and number are the same. */ auto: boolean; /** Why not to write again without a look. */ busy: string | null };
 
 type Show = "all" | "linked" | "check" | "none" | "today";
 const PAGE_SIZE = 100;
@@ -23,14 +24,15 @@ const dayLabel = (day: string) => `${Number(day.slice(5, 7))}/${Number(day.slice
 /** Which friend somebody is: the likely ones first, or any other by search. */
 function FriendSheet({ person, friendNames, taken, onChoose, onClose }: { person: Person; friendNames: string[]; taken: ReadonlySet<string>; onChoose: (kakaoName: string) => void; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [query, setQuery] = useState("");
+  const { match } = person;
+  const candidates = match.state === "maybe" ? match.candidates : [];
+  // Nobody to offer: friends of the same name, whatever their number.
+  const [query, setQuery] = useState(() => (candidates.length === 0 && match.state !== "linked" && friendNames.some((name) => name.includes(person.name)) ? person.name : ""));
   useEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
-  const { match } = person;
-  const candidates = match.state === "maybe" ? match.candidates : match.state === "sure" ? [{ kakaoName: match.kakaoName, alike: "same" as const }] : [];
   const wanted = query.replace(/\s/g, "").toLowerCase();
   const found = wanted ? friendNames.filter((name) => name.replace(/\s/g, "").toLowerCase().includes(wanted)) : [];
   const option = (kakaoName: string, note: string) => (
@@ -45,7 +47,7 @@ function FriendSheet({ person, friendNames, taken, onChoose, onClose }: { person
     <dialog ref={ref} className="sheet" aria-label="카톡 친구 고르기" onCancel={(event) => (event.preventDefault(), onClose())}>
       <h2 className="text-xl font-bold">어느 카톡 친구인가요?</h2>
       <p className="mt-1 text-[15px] text-body">
-        오피스: <b>{person.name}</b> {person.last4 ? `(번호 뒷자리 ${person.last4})` : "(번호 없음)"}
+        오피스: <b>{person.name}</b> {person.last4 ? `(번호 ${numberOf(person)})` : "(번호 없음)"}
       </p>
       {match.state === "maybe" && match.lost && <p className="mt-2 text-sm text-warn">전에 연결한 ‘{match.lost}’은(는) {friendNames.includes(match.lost) ? "친구 목록에 다시 들어왔거나 같은 이름이 또 있어요. 다른 사람일 수 있으니 확인해 주세요." : "지금 카톡 친구 목록에 없어요. 카톡 이름이 바뀌었을 수 있어요."}</p>}
       {match.state === "linked" && <p className="mt-2 text-sm">지금은 ‘{match.kakaoName}’과 연결되어 있어요.</p>}
@@ -75,9 +77,10 @@ function FriendSheet({ person, friendNames, taken, onChoose, onClose }: { person
   );
 }
 
-export function OfficeView({ people, checks, friendNames, received, problem, today, writePage }: { people: Person[]; checks: (Omit<QuickCheck, "index"> & { key: string })[]; friendNames: string[]; /** When the list came. */ received: string; problem: string; today: string; writePage: "/students" | "/compose" }) {
+export function OfficeView({ people, checks, friendNames, received, problem, finding: findingAtStart, today, writePage }: { people: Person[]; checks: (Omit<QuickCheck, "index"> & { key: string })[]; friendNames: string[]; /** When the list came. */ received: string; problem: string; finding: Finding; today: string; writePage: "/students" | "/compose" }) {
   const router = useRouter();
   const { pending, notice, setNotice, run } = useAction();
+  const { finding, started, close } = useFinding(findingAtStart);
   const [show, setShow] = useState<Show>("all");
   const [wantedKind, setKind] = useState<LeadKind | null>(null);
   const [wantedStatus, setStatus] = useState<string | null>(null);
@@ -93,7 +96,7 @@ export function OfficeView({ people, checks, friendNames, received, problem, tod
   const count = { all: people.length, linked: 0, check: 0, none: 0, today: people.filter(isToday).length };
   for (const person of people) count[showOf(person)]++;
   const byKey = new Map(people.map((person) => [person.key, person]));
-  const sure = checks.filter((check) => check.kind === "sure").length;
+  const tied = people.filter((person) => person.auto).length;
 
   // After a new list nobody may have what was chosen: its chip is gone then, so it must not hide everybody.
   const kind = wantedKind !== null && people.some((person) => person.rows.some((row) => row.kind === wantedKind)) ? wantedKind : null;
@@ -106,7 +109,7 @@ export function OfficeView({ people, checks, friendNames, received, problem, tod
   const shown = inKind
     .filter((person) => show === "all" || (show === "today" ? isToday(person) : showOf(person) === show))
     .filter((person) => !status || ofKind(person).some((row) => row.status === status))
-    .filter((person) => !wanted || [person.name, person.last4, person.match.state === "linked" || person.match.state === "sure" ? person.match.kakaoName : ""].some((text) => text.replace(/\s/g, "").toLowerCase().includes(wanted)))
+    .filter((person) => !wanted || [person.name, numberOf(person), person.match.state === "linked" ? person.match.kakaoName : ""].some((text) => text.replace(/\s/g, "").toLowerCase().includes(wanted)))
     .sort((a, b) => Number(isToday(b)) - Number(isToday(a))); // stable: otherwise the latest first, as the office sends them
   const linkedNames = useMemo(() => new Set(people.flatMap(({ match }) => (match.state === "linked" ? [match.kakaoName] : []))), [people]);
 
@@ -181,22 +184,25 @@ export function OfficeView({ people, checks, friendNames, received, problem, tod
             </Link>
           </section>
         ) : (
-          checks.length > 0 && (
+          <>
+          <FindFriendsCard finding={finding} pending={pending} run={run} started={started} close={close} />
+          {checks.length > 0 && (
             <section className="card flex flex-wrap items-center gap-3 p-5" aria-label="같은 카톡 확인">
               <div className="mr-auto min-w-0">
-                <p className="text-[17px] font-bold">카톡 친구로 보이는 사람이 {checks.length}명 있어요</p>
-                <p className="mt-0.5 text-sm text-muted">{sure > 0 ? `${sure}명은 이름과 번호가 모두 같아요. ` : ""}한 화면에서 보고 한 번에 연결하면 다음부터는 확인하지 않아도 돼요.</p>
+                <p className="text-[17px] font-bold">한 번 봐 주셔야 할 사람이 {checks.length}명 있어요</p>
+                <p className="mt-0.5 text-sm text-muted">카톡 이름에 번호가 없거나 비슷한 친구가 여럿이라 자동으로 연결하지 못했어요.</p>
               </div>
               <button type="button" className="btn btn-primary" disabled={pending} onClick={() => (setNotice(null), setChecking(true))}>
                 한꺼번에 확인하기
               </button>
             </section>
-          )
+          )}
+          </>
         )}
 
         <section className="card p-5" aria-label="내 담당">
           <div className="flex flex-wrap items-center gap-2">
-            <input className="input max-w-xs" type="search" aria-label="내 담당에서 찾기" placeholder="이름, 번호 뒷자리, 카톡 이름" value={query} onChange={(event) => view(() => setQuery(event.target.value))} />
+            <input className="input max-w-xs" type="search" aria-label="내 담당에서 찾기" placeholder="이름, 번호, 카톡 이름" value={query} onChange={(event) => view(() => setQuery(event.target.value))} />
             <p className="ml-auto text-sm text-muted">{received}에 받음</p>
             <button type="button" className="btn" disabled={pending} onClick={() => run(reloadLeads)}>
               {pending ? "처리 중…" : "새로 불러오기"}
@@ -217,6 +223,7 @@ export function OfficeView({ people, checks, friendNames, received, problem, tod
             {[...statuses].sort((a, b) => b[1] - a[1]).map(([name, number]) => chip(name, `${name} ${number}`, status === name, () => setStatus(status === name ? null : name)))}
           </div>
 
+          {tied > 0 && <p className="mt-3 text-sm text-body">이름과 번호가 같은 {tied}명은 카톡 친구와 자동으로 연결했어요. 다른 사람이면 ‘바꾸기’에서 고쳐 주세요.</p>}
           <PickedOutside people={outside.map(({ friendId, name }) => ({ id: friendId!, name }))} onRemove={(ids) => tick(ids, false)} />
           <label className="mt-4 flex min-h-11 items-center gap-3 border-b border-border px-2 text-[15px]">
             <input type="checkbox" className="check" checked={allTicked} disabled={selectable.length === 0} onChange={() => tick(selectable.map((person) => person.friendId!), !allTicked)} />
@@ -234,7 +241,7 @@ export function OfficeView({ people, checks, friendNames, received, problem, tod
                     <span className="min-w-0">
                       <span className="flex flex-wrap items-center gap-1.5">
                         <b className="text-base">{person.name}</b>
-                        {person.last4 && <span className="text-sm text-muted">{person.last4}</span>}
+                        {person.last4 && <span className="text-sm text-muted">{numberOf(person)}</span>}
                         {plan && <span className={`tag ${plan === today ? "bg-accent text-white" : "bg-fill text-body"}`}>{plan === today ? "오늘 연락" : plan < today ? `${dayLabel(plan)} 연락일 지남` : `${dayLabel(plan)} 연락`}</span>}
                         {person.busy && <span className="tag bg-warn-soft text-warn">{person.busy}</span>}
                         {!person.agreed && <span className="tag bg-fill text-muted">광고 수신 동의 기록 없음</span>}
@@ -245,14 +252,12 @@ export function OfficeView({ people, checks, friendNames, received, problem, tod
                   <span className="flex min-w-0 items-center gap-2">
                     {match.state === "linked" ? (
                       <span className="truncate text-sm text-ok">✓ {match.kakaoName}</span>
-                    ) : match.state === "sure" ? (
-                      <span className="truncate text-sm text-accent">{match.kakaoName}</span>
                     ) : (
-                      <span className="text-sm text-muted">{match.state === "none" ? "카톡에 없음" : match.lost ? "연결을 다시 확인해 주세요" : `비슷한 친구 ${match.candidates.length}명`}</span>
+                      <span className="text-sm text-muted">{match.state !== "maybe" ? "카톡에 없음" : match.lost ? "연결을 다시 확인해 주세요" : `비슷한 친구 ${match.candidates.length}명`}</span>
                     )}
-                    {match.state === "sure" && (
-                      <button type="button" className="btn btn-primary min-h-9 px-3 text-sm" disabled={pending} onClick={() => run(() => saveLeadLinks([{ rowId: person.key, kakaoName: match.kakaoName }]))}>
-                        같은 사람
+                    {match.state !== "linked" && person.last4 && friendNames.length > 0 && (
+                      <button type="button" className="btn min-h-9 px-3 text-sm" aria-label={`${person.name} 카톡에서 찾기`} disabled={pending || finding.on} onClick={() => run(() => findNewFriends(person.key), started)}>
+                        카톡에서 찾기
                       </button>
                     )}
                     <button type="button" className="btn min-h-9 px-3 text-sm" aria-label={`${person.name} 카톡 친구 ${match.state === "linked" ? "바꾸기" : "고르기"}`} disabled={pending || friendNames.length === 0} onClick={() => setChoosing(person.key)}>

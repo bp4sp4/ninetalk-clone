@@ -8,6 +8,8 @@ export type Lead = {
   name: string;
   /** Last four digits of the phone, "" when the office has none. */
   last4: string;
+  /** The middle four, "" when it is not a 010 number or the office does not tell. */
+  mid4: string;
   /** The office has a record that they agreed to advertising messages. */
   agreed: boolean;
   /** Latest first; at least one. next: the day staff planned to get in touch. */
@@ -30,10 +32,12 @@ export function parseLeads(body: unknown): LeadList | null {
       rows.push({ id: text(row.id), kind: text(row.kind) as LeadKind, status: text(row.status) || "상태 없음", next: /^\d{4}-\d{2}-\d{2}$/.test(text(row.next)) ? text(row.next) : null });
     }
     if (rows.length === 0) return null;
-    people.push({ name: text(item.name), last4: /^\d{4}$/.test(text(item.last4)) ? text(item.last4) : "", agreed: item.agreed === true, rows });
+    people.push({ name: text(item.name), last4: /^\d{4}$/.test(text(item.last4)) ? text(item.last4) : "", mid4: /^\d{4}$/.test(text(item.mid4)) ? text(item.mid4) : "", agreed: item.agreed === true, rows });
   }
   return { userId: body.user.id, userName: text(body.user.name), people };
 }
+
+export const numberOf = ({ mid4, last4 }: Lead) => (mid4 ? `${mid4}-${last4}` : last4);
 
 /**
  * How alike a KakaoTalk name is. same: name and number. name: the name, and no number to compare. number: the name, but
@@ -49,7 +53,7 @@ export const ALIKE: Record<Alike, string> = {
 };
 export type Candidate = { kakaoName: string; alike: Alike };
 
-/** linked: staff said who it is. sure: nobody else it could be, but not confirmed yet. maybe: a person has to look. */
+/** linked: tied to that friend. sure: name and number are the same and nobody else it could be, so it is tied by itself (linkSure). maybe: a person has to look. */
 export type LeadMatch =
   | { state: "linked"; kakaoName: string }
   | { state: "sure"; kakaoName: string }
@@ -61,6 +65,30 @@ const MAX_CANDIDATES = 5;
 const alikeOf = (kakaoName: string, name: string, how: PayerMatch["how"]): Alike =>
   how === "misread" ? "near" : !isCalled(kakaoName, name) ? "family" : how === "sure" ? "same" : how;
 
+/** The friend's name has this person's name and number. */
+export const isSame = (lead: Lead, kakaoName: string) => matchesOf([lead], [kakaoName])[0].some(({ how }) => alikeOf(kakaoName, lead.name, how) === "same");
+
+/**
+ * What to look somebody up by in KakaoTalk's search, the way this staff member writes friends' names first: "홍길동5678",
+ * "홍길동1234", "홍길동 5678" or "홍길동 1234". With no friend to learn from, that order.
+ */
+export function searchTexts(leads: readonly Lead[], friendNames: readonly string[]): (lead: Lead) => string[] {
+  const ways = [
+    ({ name, mid4 }: Lead) => mid4 && name + mid4,
+    ({ name, last4 }: Lead) => last4 && name + last4,
+    ({ name, mid4 }: Lead) => mid4 && `${name} ${mid4}`,
+    ({ name, last4 }: Lead) => last4 && `${name} ${last4}`,
+  ];
+  const used = ways.map(() => 0);
+  matchLeads(leads, friendNames, new Map()).forEach((match, index) => {
+    if (match.state !== "sure") return;
+    const way = ways.findIndex((text) => text(leads[index]) && match.kakaoName.includes(text(leads[index])));
+    if (way >= 0) used[way]++;
+  });
+  const order = ways.map((text, way) => ({ text, used: used[way] })).sort((a, b) => b.used - a.used);
+  return (lead) => order.map(({ text }) => text(lead)).filter(Boolean);
+}
+
 /** The name every linked row of this person has; null when there is none, or they disagree (the office joined two people). */
 export function linkOf(lead: Lead, links: ReadonlyMap<string, string>): string | null {
   const names = new Set(lead.rows.flatMap((row) => links.get(row.id) ?? []));
@@ -70,8 +98,9 @@ export function linkOf(lead: Lead, links: ReadonlyMap<string, string>): string |
 /**
  * Same order as leads. friendNames: with a name twice when two friends have it. links: row id -> KakaoTalk name.
  * gone: linked names whose friend was removed since; one of that name now may be somebody else.
+ * refused: `${row id} ${KakaoTalk name}` of ties that staff took back: that friend is not this person.
  */
-export function matchLeads(leads: readonly Lead[], friendNames: readonly string[], links: ReadonlyMap<string, string>, gone: ReadonlySet<string> = new Set()): LeadMatch[] {
+export function matchLeads(leads: readonly Lead[], friendNames: readonly string[], links: ReadonlyMap<string, string>, gone: ReadonlySet<string> = new Set(), refused: ReadonlySet<string> = new Set()): LeadMatch[] {
   const times = new Map<string, number>();
   for (const name of friendNames) times.set(name, (times.get(name) ?? 0) + 1);
   const linked = leads.map((lead) => linkOf(lead, links));
@@ -86,6 +115,8 @@ export function matchLeads(leads: readonly Lead[], friendNames: readonly string[
     matches
       .filter(({ kakaoName }) => !taken.has(kakaoName))
       .map(({ kakaoName, how }): Candidate => ({ kakaoName, alike: alikeOf(kakaoName, leads[index].name, how) }))
+      // With the whole number known, a friend with another one is somebody else of that name.
+      .filter(({ kakaoName, alike }) => !(alike === "number" && leads[index].mid4) && !leads[index].rows.some((row) => refused.has(`${row.id} ${kakaoName}`)))
       .sort((a, b) => ORDER.indexOf(a.alike) - ORDER.indexOf(b.alike)),
   );
   const claims = new Map<string, number>();
@@ -93,35 +124,37 @@ export function matchLeads(leads: readonly Lead[], friendNames: readonly string[
     if (holds[index]) return;
     for (const { kakaoName, alike } of candidates) if (alike === "same") claims.set(kakaoName, (claims.get(kakaoName) ?? 0) + 1);
   });
-  return leads.map((_, index): LeadMatch => {
+  return leads.map((lead, index): LeadMatch => {
     const name = linked[index];
     if (name !== null && holds[index]) return { state: "linked", kakaoName: name };
     const lost = name !== null && !isThere(name) ? name : null;
     const candidates = found[index];
     const same = candidates.filter(({ alike }) => alike === "same");
-    if (!lost && same.length === 1 && claims.get(same[0].kakaoName) === 1 && times.get(same[0].kakaoName) === 1) return { state: "sure", kakaoName: same[0].kakaoName };
+    // The friend it was tied to had this name and number too: staff only wrote the KakaoTalk name anew.
+    const renamed = lost !== null && isSame(lead, lost);
+    if ((!lost || renamed) && same.length === 1 && claims.get(same[0].kakaoName) === 1 && times.get(same[0].kakaoName) === 1) return { state: "sure", kakaoName: same[0].kakaoName };
     return candidates.length > 0 || lost !== null ? { state: "maybe", candidates: candidates.slice(0, MAX_CANDIDATES), lost } : { state: "none" };
   });
 }
 
 /**
- * What to look over at once. sure, near, name: one friend is likely and nobody else on the list could be meant. near is
+ * What to look over at once. near, name: one friend is likely and nobody else on the list could be meant. near is
  * ticked one by one all the same: "김길동 5678" may be another person than 홍길동 with 5678. pick: a person has to choose which of the candidates it is, if any.
  */
-export type QuickKind = "sure" | "near" | "name" | "pick";
+export type QuickKind = "near" | "name" | "pick";
 export type QuickCheck = { /** In matches. */ index: number; kind: QuickKind; candidates: Candidate[] };
 
 /**
  * Near enough to be offered with a tick. Not "김철수 5555 (소개)홍길동 1234", who is 김철수, nor "홍길둥 1234 어머니":
  * with the word before the number spelled right, the friend must be called so. And not a name with some other number.
  */
-function plainly({ name, last4 }: Lead, { kakaoName, alike }: Candidate): boolean {
+function plainly({ name, last4, mid4 }: Lead, { kakaoName, alike }: Candidate): boolean {
   // NFKC: also "５６７８".
-  if ((kakaoName.normalize("NFKC").match(/\d{4,}/g) ?? []).some((number) => alike === "name" || number !== last4)) return false;
+  if ((kakaoName.normalize("NFKC").match(/\d{4,}/g) ?? []).some((number) => alike === "name" || (number !== last4 && number !== mid4))) return false;
   if (alike === "name") return true;
   if (alike !== "near" || !last4) return false;
   const text = kakaoName.normalize("NFC");
-  const at = text.search(new RegExp(`(?<!\\d)${last4}(?!\\d)`));
+  const at = text.search(new RegExp(`(?<!\\d)(${mid4 ? `${last4}|${mid4}` : last4})(?!\\d)`));
   const word = at < 0 ? null : /(\p{L}+)([^\p{L}\d]*)$/u.exec(text.slice(0, at));
   if (!word || Math.abs(word[1].length - name.normalize("NFC").length) > 1) return false;
   return isCalled(text.slice(0, word.index) + name + word[2] + text.slice(at), name);
@@ -140,7 +173,6 @@ export function quickChecks(leads: readonly Lead[], matches: readonly LeadMatch[
   }
   const sure = new Set(matches.flatMap((match) => (match.state === "sure" ? [match.kakaoName] : [])));
   return matches.flatMap((match, index): QuickCheck[] => {
-    if (match.state === "sure") return [{ index, kind: "sure", candidates: [{ kakaoName: match.kakaoName, alike: "same" }] }];
     if (match.state !== "maybe") return [];
     // Two friends of one name cannot be told apart, and a friend who is surely somebody else is not this one.
     const candidates = match.candidates.filter(({ kakaoName }) => times.get(kakaoName) === 1 && !sure.has(kakaoName));

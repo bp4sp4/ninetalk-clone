@@ -1,7 +1,7 @@
 import "server-only";
 // The office's "내 담당" on this PC (table office_leads), and which KakaoTalk friend each one is (table office_links).
 import { db, getSetting, setSetting, transaction } from "./db";
-import { linkOf, parseLeads, type LeadList } from "./leads";
+import { linkOf, matchLeads, parseLeads, type LeadList, type LeadMatch } from "./leads";
 import { fetchLeads, OFFICE_ORIGIN, OfficeError, TOKEN_MARK } from "./office";
 
 export type StoredLeads = LeadList & { fetchedAt: number };
@@ -32,7 +32,7 @@ export function refreshLeads(): Promise<void> {
         // Another staff member's links say who is who in that person's KakaoTalk.
         const owner = `${OFFICE_ORIGIN} ${list.userId}`;
         if (getSetting("office_leads_owner") !== owner) {
-          db.exec("DELETE FROM office_links");
+          db.exec("DELETE FROM office_links; DELETE FROM office_refused");
           setSetting("office_leads_owner", owner);
         }
         db.prepare(
@@ -65,6 +65,38 @@ export const leadLinks = () => new Map((db.prepare("SELECT row_id, kakao_name FR
 /** Linked names whose friend was removed or renamed here since. */
 export const goneNames = () => new Set((db.prepare("SELECT DISTINCT kakao_name FROM office_links WHERE gone = 1").all() as { kakao_name: string }[]).map((row) => row.kakao_name));
 
+/** Who each person of the list is, after tying everybody whose name and number are a friend's. */
+export function linkSure(list: LeadList, friendNames: readonly string[]): (LeadMatch & { auto?: boolean })[] {
+  const refused = new Set((db.prepare("SELECT row_id, kakao_name FROM office_refused").all() as { row_id: string; kakao_name: string }[]).map((row) => `${row.row_id} ${row.kakao_name}`));
+  const there = new Set(friendNames);
+  const match = () => matchLeads(list.people, friendNames, leadLinks(), goneNames(), refused);
+  let matches = match();
+  // Again after tying some: their friends are no longer offered to others.
+  for (let round = 0; round < 3; round++) {
+    // Ties made by hand are left for a person to change.
+    const byHand = db.prepare("SELECT row_id, kakao_name FROM office_links WHERE auto = 0 AND gone = 0").all() as { row_id: string; kakao_name: string }[];
+    const heldByHand = new Set(byHand.map((row) => row.kakao_name));
+    const rowsByHand = new Set(byHand.filter((row) => there.has(row.kakao_name)).map((row) => row.row_id));
+    const free = (index: number, kakaoName: string) => !heldByHand.has(kakaoName) && !list.people[index].rows.some((row) => rowsByHand.has(row.id));
+    const sure = matches.flatMap((found, index) => (found.state === "sure" && free(index, found.kakaoName) ? [{ index, kakaoName: found.kakaoName }] : []));
+    if (sure.length === 0) break;
+    transaction(() => {
+      const drop = db.prepare("DELETE FROM office_links WHERE kakao_name = ?");
+      const put = db.prepare("INSERT INTO office_links (row_id, kakao_name, auto) VALUES (?, ?, 1) ON CONFLICT(row_id) DO UPDATE SET kakao_name = excluded.kakao_name, gone = 0, auto = 1");
+      for (const { index, kakaoName } of sure) {
+        drop.run(kakaoName); // two people had it, or somebody who is not on the list any more
+        for (const { id } of list.people[index].rows) put.run(id, kakaoName);
+      }
+    });
+    matches = match();
+  }
+  const auto = new Set((db.prepare("SELECT kakao_name FROM office_links WHERE auto = 1").all() as { kakao_name: string }[]).map((row) => row.kakao_name));
+  return matches.map((found): LeadMatch & { auto?: boolean } => {
+    if (found.state === "linked") return { ...found, auto: auto.has(found.kakaoName) };
+    return found.state === "sure" ? { state: "maybe", candidates: [{ kakaoName: found.kakaoName, alike: "same" }], lost: null } : found;
+  });
+}
+
 /** Ties people (by one of their row ids) to KakaoTalk friends; an empty name removes the tie. Returns the names somebody else has. */
 export function linkLeads(list: LeadList, wanted: readonly { rowId: string; kakaoName: string }[]): { done: number; taken: { kakaoName: string; by: string }[] } | null {
   const leadOf = new Map(list.people.flatMap((lead) => lead.rows.map((row) => [row.id, lead] as const)));
@@ -75,6 +107,8 @@ export function linkLeads(list: LeadList, wanted: readonly { rowId: string; kaka
     const gone = goneNames();
     const drop = db.prepare("DELETE FROM office_links WHERE row_id = ?");
     const put = db.prepare("INSERT INTO office_links (row_id, kakao_name) VALUES (?, ?)");
+    const refuse = db.prepare("INSERT OR IGNORE INTO office_refused (row_id, kakao_name) VALUES (?, ?)");
+    const allow = db.prepare("DELETE FROM office_refused WHERE row_id = ? AND kakao_name = ?");
     for (const { rowId, kakaoName } of wanted) {
       const lead = leadOf.get(rowId)!;
       // One friend for two people: that friend would get the other one's messages. Two who have it already count as not
@@ -93,7 +127,10 @@ export function linkLeads(list: LeadList, wanted: readonly { rowId: string; kaka
         }
       }
       gone.delete(kakaoName);
+      const before = linkOf(lead, links);
       for (const { id } of lead.rows) {
+        if (before !== null && before !== kakaoName) refuse.run(id, before);
+        allow.run(id, kakaoName);
         drop.run(id);
         links.delete(id);
         if (!kakaoName) continue;

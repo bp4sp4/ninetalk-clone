@@ -92,7 +92,7 @@ export function NewFriendsCard({
             새 카톡 친구 자동 추가
           </h2>
           <p className="mt-1 text-sm text-body">
-            PC를 3분 넘게 쓰지 않을 때 카카오톡을 한 시간에 한 번 확인해, 켠 뒤에 새로 생긴 친구만 추가합니다. 확인하는 동안 카카오톡 창이 열리거나 움직일 수 있고, PC를 다시 쓰면 바로 멈춥니다. PC를 계속 쓰는 날에는 ‘지금 확인’을 누르세요.
+            PC를 3분 넘게 쓰지 않을 때 카카오톡을 한 시간에 한 번 확인해, 켠 뒤에 새로 생긴 친구만 추가합니다. 확인하는 동안 카카오톡 창이 열리거나 움직일 수 있고, PC를 다시 쓰면 바로 멈춥니다. PC를 계속 쓰는 날에는 ‘지금 확인’을 누르세요. 오피스 담당이면 ‘오피스’ 화면의 ‘새 친구 찾기’가 훨씬 빨라요.
           </p>
         </div>
         <button type="button" role="switch" aria-checked={on} aria-labelledby="new-friends-title" className="switch" disabled={pending} onClick={() => run(() => setFriendWatch(!on, groupId))} />

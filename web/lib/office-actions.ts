@@ -3,9 +3,10 @@
 import { refresh } from "next/cache";
 import type { ActionResult } from "./actions";
 import { requireUser } from "./auth";
+import { clearFind, startFind, stopFind, toFind } from "./auto/find";
 import { db } from "./db";
 import { OfficeError } from "./office";
-import { linkLeads, refreshLeads, storedLeads } from "./office-leads";
+import { linkLeads, linkSure, refreshLeads, storedLeads } from "./office-leads";
 
 export async function reloadLeads(): Promise<ActionResult> {
   await requireUser();
@@ -43,4 +44,29 @@ export async function saveLeadLinks(links: { rowId: string; kakaoName: string }[
     return { ok: false, error: `${done > 0 ? `${done}명은 연결했습니다. ` : ""}‘${taken[0].kakaoName}’은(는) 이미 ${taken[0].by}님과 연결되어 있습니다.${more}` };
   }
   return { ok: true, message: !links[0].kakaoName ? "연결을 풀었습니다." : `${done}명을 카톡 친구와 연결했습니다.` };
+}
+
+const friendNames = (userId: number) => (db.prepare("SELECT name FROM friends WHERE user_id = ?").all(userId) as { name: string }[]).map((row) => row.name);
+
+/** Looks for new KakaoTalk friends by the name and number of one person (by a row id), or of the latest ones not tied yet. */
+export async function findNewFriends(rowId?: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const list = storedLeads();
+  if (!list) return { ok: false, error: "오피스 목록이 없습니다. 새로 불러온 뒤 다시 해 주세요." };
+  const leads = rowId === undefined ? toFind(list.people, linkSure(list, friendNames(user.id))) : list.people.filter((lead) => lead.last4 && lead.rows.some((row) => row.id === rowId));
+  const problem = await startFind(user.id, leads, list.people);
+  return problem === null ? { ok: true } : { ok: false, error: problem };
+}
+
+export async function stopFinding(): Promise<ActionResult> {
+  await requireUser();
+  stopFind();
+  return { ok: true };
+}
+
+/** What the last search had to say was read. */
+export async function closeFindNote(): Promise<ActionResult> {
+  await requireUser();
+  clearFind();
+  return { ok: true };
 }
