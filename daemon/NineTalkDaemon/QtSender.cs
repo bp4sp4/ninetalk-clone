@@ -54,13 +54,9 @@ sealed class QtSender(QtKakao start, SendSession job)
         }
     }
 
-    /// <summary>
-    /// Returns null when everything went out (dry-run: would have), otherwise an error code, as
-    /// <see cref="KakaoSender.SendOneAsync"/> does (with <see cref="KakaoSender.StopSuffix"/> when it would fail for everyone).
-    /// </summary>
-    public async Task<string?> SendOneAsync(string name, bool byName, IReadOnlyList<string> texts, IReadOnlyList<string> photos, IReadOnlyList<string> files, bool attachFirst, bool dryRun)
+    /// <summary>KakaoTalk's window open at a size at which it can be read and clicked.</summary>
+    async Task ShowAsync()
     {
-        texts = texts.Select(text => text.Replace("\r\n", "\n").Replace('\r', '\n')).ToList();
         kakao = await kakao.OpenAsync(log, Never);
         job.User.Remember(processId, kakao.Main);
         // Minimized: nothing to click. Maximized: rows that come in by scrolling are not reported (QtKakao.Nudge).
@@ -71,6 +67,16 @@ sealed class QtSender(QtKakao start, SendSession job)
             await Task.Delay(500);
         }
         if (Native.IsZoomed(kakao.Main)) throw new InvalidOperationException("카카오톡 창이 최대화되어 있습니다. 원래 크기로 줄인 뒤 다시 시도해 주세요.");
+    }
+
+    /// <summary>
+    /// Returns null when everything went out (dry-run: would have), otherwise an error code, as
+    /// <see cref="KakaoSender.SendOneAsync"/> does (with <see cref="KakaoSender.StopSuffix"/> when it would fail for everyone).
+    /// </summary>
+    public async Task<string?> SendOneAsync(string name, bool byName, IReadOnlyList<string> texts, IReadOnlyList<string> photos, IReadOnlyList<string> files, bool attachFirst, bool dryRun)
+    {
+        texts = texts.Select(text => text.Replace("\r\n", "\n").Replace('\r', '\n')).ToList();
+        await ShowAsync();
         try
         {
             var (problem, friend) = await SearchAsync(name, byName);
@@ -82,10 +88,87 @@ sealed class QtSender(QtKakao start, SendSession job)
         }
         finally
         {
-            // Never in the way of the result: the next recipient closes it again.
-            try { await QtFriendReader.CloseSearchAsync(kakao, Never); }
-            catch (Exception ex) { log("  검색창을 닫지 못함: " + ex.Message); }
+            await CloseSearchAsync();
+        }
+    }
+
+    async Task CloseSearchAsync()
+    {
+        // Never in the way of the result: the next recipient closes it again.
+        try { await QtFriendReader.CloseSearchAsync(kakao, Never); }
+        catch (Exception ex) { log("  검색창을 닫지 못함: " + ex.Message); }
+        await GiveBackAsync();
+    }
+
+    // ---- looking friends up without sending ----------------------------------
+
+    const int NobodyMs = 1500;
+    /// <summary>The search answered before: an empty result means nobody.</summary>
+    bool answered;
+
+    /// <summary>Runs <paramref name="work"/>, which calls <see cref="FindAsync"/>, with the window open, and puts everything back after it.</summary>
+    public async Task WhileSearchingAsync(Func<Task> work)
+    {
+        bool wasIconic = Native.IsIconic(kakao.Main);
+        string[]? back = null;
+        await ShowAsync();
+        try
+        {
+            back = QtFriendReader.SelectedTab(kakao);
+            await OpenSearchAsync();
+            await work();
+        }
+        finally
+        {
+            await CloseSearchAsync();
+            try
+            {
+                if (back is not null) QtFriendReader.OpenTab(kakao, back);
+                if (wasIconic) Native.ShowWindow(kakao.Main, Native.SW_SHOWMINNOACTIVE);
+            }
+            catch { /* restoring is best effort */ }
+        }
+    }
+
+    /// <summary>The friends the search shows for a text. Nothing is clicked in the results.</summary>
+    public async Task<List<FriendName?>> FindAsync(string text)
+    {
+        for (int round = 0; ; round++)
+        {
+            job.Stop.ThrowIfCancellationRequested();
+            var field = QtFriendReader.SearchField(kakao)?.Element ?? await OpenSearchAsync();
+            var before = Look();
+            if (ValueOf(field).Length > 0) SetValue(field, "");
+            await EnterAsync(kakao.Main, field, text, typing && Native.GetForegroundWindow() != kakao.Main);
+            if (ValueOf(field) != text)
+            {
+                typing = false;
+                SetValue(field, "");
+                await Task.Delay(150);
+                SetValue(field, text);
+                await Task.Delay(200);
+            }
+            if (ValueOf(field) != text) throw new InvalidOperationException("카카오톡 검색창에 이름이 들어가지 않았습니다.");
             await GiveBackAsync();
+
+            var rows = new List<Found>();
+            int same = 0;
+            for (var clock = Stopwatch.StartNew(); clock.ElapsedMilliseconds < 7000;)
+            {
+                await Task.Delay(150, job.Stop);
+                var next = Look();
+                same = SameRows(next, rows) ? same + 1 : 0;
+                rows = next;
+                bool sure = rows.Any(found => found.Row.IsFriend) && !SameRows(rows, before);
+                if (same >= 3 && clock.ElapsedMilliseconds >= (sure ? 600 : NobodyMs)) break;
+            }
+            var names = rows.Where(found => found.Row.IsFriend).Select(found => QtFriendWalk.NameOf(found.Row.Text)).ToList();
+            // Only what holds the text: rows still there from the last search do not.
+            static string Plain(string name) => string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
+            var hits = names.Where(name => Plain(name).Contains(Plain(text), StringComparison.Ordinal)).Select(name => (FriendName?)new FriendName(name, false)).ToList();
+            if (hits.Count > 0) answered = true;
+            if (hits.Count > 0 || answered || round > 0) return hits;
+            typing = !typing; // perhaps KakaoTalk did not notice the text: once more, put in the other way
         }
     }
 

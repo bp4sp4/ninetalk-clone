@@ -37,11 +37,14 @@ const isHeader = (name: string) => name === "이름" || name.toLowerCase() === "
 
 const clean = (name: string) => name.trim().replace(/^"(.*)"$/, "$1").trim();
 
-/** Pasted text: one name per line or comma. */
+/** For comparing names: composed Hangul (KakaoTalk names can arrive decomposed), no spaces, lower case. */
+export const searchKey = (text: string) => text.normalize("NFC").replace(/\s+/g, "").toLowerCase();
+
+/** Pasted text: one name per line or comma; of several spreadsheet columns the first. */
 export function parseNames(input: string): string[] {
   return input
     .split(/[\r\n,]+/)
-    .map(clean)
+    .map((name) => clean(name.split("\t")[0]))
     .filter((name) => name.length > 0 && !isHeader(name));
 }
 

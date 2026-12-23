@@ -1,4 +1,4 @@
-// Fake office (POST /api/hanpyeongtok/students, /license and /draft) for testing without the real one. Usage: npm run mock-office
+// Fake office (POST /api/hanpyeongtok/students, /leads, /license and /draft) for testing without the real one. Usage: npm run mock-office
 // Then start the web app with NINETALK_OFFICE_STUDENTS_URL=http://localhost:47380/api/hanpyeongtok/students and
 // NINETALK_OFFICE_TOKEN, NINETALK_OFFICE_DEVICE (see web/lib/office.ts).
 // Dates are relative to today, so every automatic notice has somebody to go to today.
@@ -57,7 +57,24 @@ const STUDENTS = {
 const payersOf = (staff) => [...new Map(STUDENTS[staff].map((c) => [c.studentId, [c.studentId, c.name, String(900 + c.studentId)]])).values(), [staff === "staff1" ? 190 : 290, "옛학생", ""]];
 const attended = [[7, 1], [12, 2], [13, 1]];
 
-let fail = null; // GET /mock?fail=500|garbage|slow|revoked|draft|payers, /mock?stale=90 (minutes since the last sync)
+/** The 영업팀 workspace's "내 담당". The friends are those of mock-daemon. */
+const lead = (name, last4, rows, agreed = true, mid4 = "") => ({ name, last4, mid4, agreed, rows: rows.map(([id, kind, status, next = null]) => ({ id, kind, status, next })) });
+const LEADS = {
+  staff1: [
+    lead("홍길동", "1234", [["h1", "hakjeom", "상담완료-높음", day(0)], ["c1", "cert", "결제대기"]]),
+    lead("김민준", "5678", [["h2", "hakjeom", "상담대기", day(2)]]), // two friends have this name
+    lead("이서연", "", [["p1", "nationwide", "상담중"]]),
+    lead("박가망", "4321", [["h3", "hakjeom", "부재중/추후통화", day(-1)]], false),
+    lead("최없음", "9999", [["h4", "hakjeom", "상담완료-중간"]], false),
+    lead("새친구", "8888", [["h5", "hakjeom", "상담대기"]], true, "7777"), // POST /mock/friends to mock-daemon: "새친구7777/당근/고졸"
+    // MOCK_OFFICE_PEOPLE=1400: a real staff member's list, saved in KakaoTalk with the middle number.
+    ...Array.from({ length: Number(process.env.MOCK_OFFICE_PEOPLE ?? 0) }, (_, i) => lead(`${"김이박최정강조윤장임"[i % 10]}${"가나다라마바사아자차카타파하"[i % 14]}${"가나다라마바사아자차카타파하"[Math.floor(i / 14) % 14]}`, String(1000 + ((i * 37) % 9000)), [[`m${i}`, "hakjeom", "등록완료"]], true, String(1000 + ((i * 53 + 7) % 9000)))),
+    ...Array.from({ length: 120 }, (_, i) => lead(`담당${String.fromCharCode(0xac00 + i * 28)}`, String(2000 + i), [[`h${100 + i}`, "hakjeom", i % 3 ? "등록완료" : "취소"]])),
+  ],
+  staff2: [lead("타담당가망", "1111", [["h900", "hakjeom", "상담대기"]])],
+};
+
+let fail = null; // GET /mock?fail=500|garbage|slow|revoked|draft|payers|leads, /mock?stale=90 (minutes since the last sync)
 let stale = 3;
 let calls = 0;
 const drafts = [];
@@ -70,7 +87,7 @@ createServer((req, res) => {
     if (url.searchParams.has("stale")) stale = Number(url.searchParams.get("stale"));
     return json(200, { calls, fail, stale, drafts });
   }
-  if (!["students", "license", "draft"].some((name) => url.pathname === `/api/hanpyeongtok/${name}`)) return json(404, {});
+  if (!["students", "leads", "license", "draft"].some((name) => url.pathname === `/api/hanpyeongtok/${name}`)) return json(404, {});
   let body = "";
   req.on("data", (chunk) => (body += chunk));
   req.on("end", () => {
@@ -85,6 +102,13 @@ createServer((req, res) => {
       if (fail === "draft") return json(500, { ok: false, message: "AI가 지금 답하지 않습니다. 잠시 뒤 다시 눌러 주세요." });
       const texts = { new: "안녕하세요, {이름}님. 학습담당자 {담당자}입니다.\n\n{과목} 강의를 확인해 주세요. (가짜 AI 문구)", shorter: "{이름}님, {과목} 강의를 확인해 주세요. (짧게)", softer: "{이름}님, 잘 지내고 계신가요? {과목} 강의를 한번 봐 주세요. (부드럽게)", again: "{이름}님, 반갑습니다. {과목} 강의 안내드려요. (다시)" };
       return setTimeout(() => json(200, { ok: true, text: texts[rest.wish] }), 1500);
+    }
+    if (url.pathname.endsWith("/leads")) {
+      if (fail === "leads") return json(404, {}); // an office without it
+      if (fail === "500") return json(500, { ok: false, message: "오피스가 담당 목록을 읽지 못했습니다. 잠시 뒤 다시 눌러 주세요." });
+      if (fail === "garbage") return json(200, { ok: true, api: 1, user: { id: 1 }, people: [{ name: "홍길동" }] });
+      if (fail === "slow") return;
+      return json(200, { ok: true, api: 1, user: { id: MANAGERS[staff] ?? 13, name: staff }, people: LEADS[staff] ?? [] });
     }
     calls++;
     if (fail === "500") return res.writeHead(500).end("<html>error</html>");

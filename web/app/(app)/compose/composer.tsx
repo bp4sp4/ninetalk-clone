@@ -76,7 +76,6 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
     revoke(attachments[index]);
     setAttachments(attachments.filter((_, i) => i !== index));
   };
-  const hasDocuments = attachments.some((attachment) => attachment.url === null);
   const moveAttachment = (index: number, by: -1 | 1) => {
     const next = moved(attachments, index, by, isPhoto);
     if (next) setAttachments(next);
@@ -201,7 +200,7 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
             {groups.length === 0 && friends.length === 0 ? (
               <p className="text-sm text-muted">
                 <Link href="/friends" className="text-accent underline">
-                  친구 관리
+                  카톡 친구
                 </Link>
                 에서 친구를 먼저 등록하세요.
               </p>
@@ -216,7 +215,7 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
                       }`}
                     >
                       <input type="checkbox" className="sr-only" checked={groupIds.has(group.id)} onChange={() => toggleSet(setGroupIds, group.id)} />
-                      {group.name}
+                      {group.label}
                       <span className="text-xs opacity-70">{group.memberCount}</span>
                     </label>
                   ))}
@@ -379,7 +378,6 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
             )}
             <p className="mt-3 text-xs text-muted">
               사진(PNG·JPG·GIF·WebP)은 한 장에 10MB, 파일(PDF·한글·엑셀·zip 등)은 하나에 50MB까지, 개수 제한 없이 합쳐서 100MB까지. 실행 파일은 보낼 수 없습니다.
-              {hasDocuments && " 파일 발송은 Windows PC 프로그램만 됩니다(맥은 준비 중)."}
             </p>
           </section>
 

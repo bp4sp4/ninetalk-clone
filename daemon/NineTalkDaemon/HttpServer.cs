@@ -12,7 +12,7 @@ namespace NineTalkDaemon;
 sealed class HttpServer : IDisposable
 {
     public const int Port = 47301;
-    public const string Version = "0.1.21";
+    public const string Version = "0.1.22";
 
     static readonly JsonSerializerOptions Json = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -181,6 +181,13 @@ sealed class HttpServer : IDisposable
                 if (refused is null) await Send(res, origin, 202, new { ok = true });
                 else await Send(res, origin, 409, new { ok = false, status = refused });
                 return;
+            case "Find":
+                var people = (body.Texts ?? new()).Select(texts => texts.Select(text => text.Trim()).Where(text => text.Length > 0).ToList()).Where(texts => texts.Count > 0).ToList();
+                if (people.Count is 0 or > 50) { await Send(res, origin, 400, new { ok = false, error = "texts required" }); return; }
+                var busy = sync.TryStart("", body.Known ?? new List<string>(), people);
+                if (busy is null) await Send(res, origin, 202, new { ok = true });
+                else await Send(res, origin, 409, new { ok = false, status = busy });
+                return;
             default:
                 await Send(res, origin, 400, new { ok = false, error = "unknown mode" });
                 return;
@@ -325,5 +332,5 @@ sealed class HttpServer : IDisposable
     }
 
     /// <param name="Known">Names already registered: not looked up in KakaoTalk's search again (it takes 0.5~2 s a name).</param>
-    sealed record SyncRequest(string? Mode, string? Option, List<string>? Known);
+    sealed record SyncRequest(string? Mode, string? Option, List<string>? Known, List<List<string>>? Texts);
 }

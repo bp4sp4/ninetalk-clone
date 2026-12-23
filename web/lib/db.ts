@@ -34,13 +34,20 @@ CREATE TABLE IF NOT EXISTS groups (
   name       TEXT NOT NULL,
   sort_order INTEGER NOT NULL DEFAULT 0,
   is_default INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  -- The group this one is a subgroup of. One level only.
+  parent_id  INTEGER REFERENCES groups(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS group_members (
   group_id  INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
   friend_id INTEGER NOT NULL REFERENCES friends(id) ON DELETE CASCADE,
   PRIMARY KEY (group_id, friend_id)
+);
+
+-- KakaoTalk friends seen while new ones are looked for (auto/friends.ts), by the name as it was read.
+CREATE TABLE IF NOT EXISTS seen_friends (
+  name TEXT PRIMARY KEY
 );
 
 CREATE TABLE IF NOT EXISTS send_jobs (
@@ -99,6 +106,34 @@ CREATE TABLE IF NOT EXISTS student_links (
   kakao_name TEXT NOT NULL UNIQUE,
   linked_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- The office's list of the people this staff member looks after (lib/office-leads.ts). mark: of which token.
+CREATE TABLE IF NOT EXISTS office_leads (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  fetched_at INTEGER NOT NULL,
+  mark       TEXT NOT NULL,
+  body       TEXT NOT NULL
+);
+-- Which KakaoTalk friend somebody of that list is. One person can have several rows in the office.
+CREATE TABLE IF NOT EXISTS office_links (
+  row_id     TEXT PRIMARY KEY,
+  kakao_name TEXT NOT NULL,
+  -- The friend was removed or renamed here since. A friend of that name later may be somebody else.
+  gone       INTEGER NOT NULL DEFAULT 0,
+  -- Tied by itself, because name and number are the same.
+  auto       INTEGER NOT NULL DEFAULT 0
+);
+-- Ties staff took back: never made again by itself.
+CREATE TABLE IF NOT EXISTS office_refused (
+  row_id     TEXT NOT NULL,
+  kakao_name TEXT NOT NULL,
+  PRIMARY KEY (row_id, kakao_name)
+);
+CREATE TRIGGER IF NOT EXISTS office_links_removed AFTER DELETE ON friends BEGIN
+  UPDATE office_links SET gone = 1 WHERE kakao_name = OLD.name AND NOT EXISTS (SELECT 1 FROM friends WHERE name = OLD.name);
+END;
+CREATE TRIGGER IF NOT EXISTS office_links_renamed AFTER UPDATE OF name ON friends BEGIN
+  UPDATE office_links SET gone = 1 WHERE kakao_name = OLD.name AND NOT EXISTS (SELECT 1 FROM friends WHERE name = OLD.name);
+END;
 CREATE TABLE IF NOT EXISTS student_auto_off (
   student_id INTEGER PRIMARY KEY
 );
@@ -158,7 +193,7 @@ CREATE TABLE IF NOT EXISTS saved_texts (
 );
 `;
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 const globalForDb = globalThis as unknown as { ninetalkDb?: DatabaseSync; ninetalkSchema?: number };
 
@@ -184,6 +219,17 @@ function migrate(conn: DatabaseSync) {
   }
   if (!jobColumns.some((column) => column.name === "memo")) {
     conn.exec("ALTER TABLE send_jobs ADD COLUMN memo TEXT NOT NULL DEFAULT ''");
+  }
+  const groupColumns = conn.prepare("PRAGMA table_info(groups)").all() as { name: string }[];
+  if (!groupColumns.some((column) => column.name === "parent_id")) {
+    conn.exec("ALTER TABLE groups ADD COLUMN parent_id INTEGER REFERENCES groups(id) ON DELETE SET NULL");
+  }
+  const linkColumns = conn.prepare("PRAGMA table_info(office_links)").all() as { name: string }[];
+  if (!linkColumns.some((column) => column.name === "gone")) {
+    conn.exec("ALTER TABLE office_links ADD COLUMN gone INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!linkColumns.some((column) => column.name === "auto")) {
+    conn.exec("ALTER TABLE office_links ADD COLUMN auto INTEGER NOT NULL DEFAULT 0");
   }
 }
 

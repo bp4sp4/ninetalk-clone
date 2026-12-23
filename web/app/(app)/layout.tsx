@@ -1,6 +1,7 @@
 import { connection } from "next/server";
 import { Suspense } from "react";
 import { AutoBanner } from "@/components/auto-banner";
+import { BackButton } from "@/components/back-button";
 import { DaemonStatus } from "@/components/daemon-status";
 import { NavLinks } from "@/components/nav-links";
 import { UpdateBanner } from "@/components/update-banner";
@@ -60,6 +61,7 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
       <main className="min-w-0 flex-1 px-4 py-6 md:px-7">
         <AutoBanner />
         <UpdateBanner />
+        <BackButton />
         {children}
       </main>
     </div>

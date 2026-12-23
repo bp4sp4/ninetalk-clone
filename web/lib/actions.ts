@@ -2,8 +2,11 @@
 
 import { refresh } from "next/cache";
 import { isImageType } from "./attachments";
+import { ask, endAsked, isPaused } from "./auto/control";
+import { addFound, dismissDoubtful, getFriendWatch, setWatchGroup, setWatchOn } from "./auto/friends";
 import { requireUser } from "./auth";
 import { db, transaction } from "./db";
+import { joinGroup, leaveGroup, registerFriends } from "./friends-store";
 import { AUTO_TITLE, certainlyNot } from "./daemon";
 import { addJobFiles, closeLostJob, copyStoredFiles, filesOf, insertJob, keepLastResults, loadSendPayload, saveSendResults, storeFiles, type SendPayload, type StoredFile } from "./jobs";
 import { MESSAGE_BREAK, messagesProblem, NAME_TOKEN, renderMessage, splitMessages } from "./message";
@@ -16,6 +19,7 @@ import { callName } from "./payers";
 export type ActionResult = { ok: true; message?: string; id?: number } | { ok: false; error: string };
 
 const MAX_NAME_LENGTH = 50;
+const MAX_GROUP_NAME = 30;
 const MAX_FRIENDS_PER_IMPORT = 5000;
 
 const isSenderType = (value: unknown): value is SenderType => value === "Honorific" || value === "TalkDown";
@@ -46,36 +50,15 @@ export async function addFriends(names: string[], senderType: SenderType, groupI
   const targetGroup = groupId ? ownedIds("groups", user.id, [groupId])[0] : undefined;
   if (groupId && !targetGroup) return { ok: false, error: "그룹을 찾을 수 없습니다." };
 
-  // The first of several with one name: a message goes to the name, so one is enough in a group.
-  const existing = new Map(
-    (db.prepare("SELECT id, name FROM friends WHERE user_id = ? ORDER BY id DESC").all(user.id) as { id: number; name: string }[]).map((row) => [row.name, row.id]),
-  );
-  const fresh = cleaned.filter((name) => !existing.has(name));
-  let joined = 0;
-
-  transaction(() => {
-    const insert = db.prepare("INSERT INTO friends (user_id, name, sender_type) VALUES (?, ?, ?) RETURNING id");
-    const join = db.prepare("INSERT OR IGNORE INTO group_members (group_id, friend_id) VALUES (?, ?)");
-    for (const name of fresh) {
-      const { id } = insert.get(user.id, name, senderType) as { id: number };
-      if (targetGroup) join.run(targetGroup, id);
-    }
-    // Pasted into a group: those already registered belong in it too.
-    if (targetGroup) {
-      const members = new Set(
-        (db.prepare("SELECT f.name FROM group_members m JOIN friends f ON f.id = m.friend_id WHERE m.group_id = ?").all(targetGroup) as { name: string }[]).map((row) => row.name),
-      );
-      for (const name of cleaned) if (existing.has(name) && !members.has(name)) joined += Number(join.run(targetGroup, existing.get(name)!).changes);
-    }
-  });
+  const { added, joined } = transaction(() => registerFriends(user.id, cleaned, senderType, targetGroup));
 
   refresh();
-  const skipped = cleaned.length - fresh.length;
+  const skipped = cleaned.length - added.length;
   if (targetGroup) {
-    const parts = [fresh.length > 0 && `새로 등록 ${fresh.length}명`, joined > 0 && `이미 등록된 친구 ${joined}명`].filter(Boolean);
+    const parts = [added.length > 0 && `새로 등록 ${added.length}명`, joined > 0 && `이미 등록된 친구 ${joined}명`].filter(Boolean);
     return { ok: true, message: parts.length > 0 ? `그룹에 넣었습니다: ${parts.join(", ")}` : "모두 이미 이 그룹에 있습니다." };
   }
-  return { ok: true, message: `${fresh.length}명 추가${skipped ? `, 이미 있는 이름 ${skipped}명은 건너뜀` : ""}` };
+  return { ok: true, message: `${added.length}명 추가${skipped ? `, 이미 있는 이름 ${skipped}명은 건너뜀` : ""}` };
 }
 
 export async function updateFriend(id: number, fields: { name?: string; senderType?: SenderType; memo?: string }): Promise<ActionResult> {
@@ -121,23 +104,73 @@ export async function deleteFriends(ids: number[]): Promise<ActionResult> {
   return { ok: true, message: `${owned.length}명을 삭제했습니다.` };
 }
 
+/** Automatic adding of new KakaoTalk friends (auto/friends.ts). */
+export async function setFriendWatch(on: boolean, groupId: number | null): Promise<ActionResult> {
+  const user = await requireUser();
+  if (groupId !== null && ownedIds("groups", user.id, [groupId]).length === 0) return { ok: false, error: "그룹을 찾을 수 없습니다." };
+  setWatchGroup(groupId);
+  setWatchOn(on === true);
+  refresh();
+  return { ok: true };
+}
+
+/** "지금 확인": the watcher reads the friends right away (go), or stops reading them. */
+export async function checkNewFriends(go: boolean): Promise<ActionResult> {
+  await requireUser();
+  if (go && !getFriendWatch().on) return { ok: false, error: "먼저 ‘자동으로 찾아 넣기’를 켜 주세요." };
+  if (go && isPaused()) return { ok: false, error: "지금은 확인할 수 없습니다. 잠시 뒤 다시 눌러 주세요." };
+  if (go) ask();
+  else endAsked();
+  refresh();
+  return { ok: true };
+}
+
+/** A name shown while the friends are still being read. */
+export async function addFoundFriend(name: string): Promise<ActionResult> {
+  const user = await requireUser();
+  if (!addFound(user.id, String(name))) return { ok: false, error: "읽기가 끝나 목록이 바뀌었습니다. 추가됐는지 아래에서 확인해 주세요." };
+  refresh();
+  return { ok: true };
+}
+
+export async function dismissNewFriends(): Promise<ActionResult> {
+  await requireUser();
+  dismissDoubtful();
+  refresh();
+  return { ok: true };
+}
+
 // ---------- groups ----------
 
-/** Adds groups by name; `id` is the first new one. */
-export async function createGroups(names: string[]): Promise<ActionResult> {
+const groupRow = (id: number) => db.prepare("SELECT id, name, parent_id, sort_order FROM groups WHERE id = ?").get(id) as { id: number; name: string; parent_id: number | null; sort_order: number };
+/** "가망 › 1월" */
+const groupLabel = (id: number) => {
+  const { name, parent_id } = groupRow(id);
+  return parent_id === null ? name : `${groupRow(parent_id).name} › ${name}`;
+};
+/** The first characters of a name, without half an emoji at the end. */
+const cut = (name: string, length: number) => name.slice(0, Math.max(0, length)).replace(/[\ud800-\udbff]$/, "").trim();
+/** Names used in one place: at the top (null) or inside one group. */
+const namesIn = (userId: number, parentId: number | null) =>
+  new Set((db.prepare("SELECT name FROM groups WHERE user_id = ? AND parent_id IS ?").all(userId, parentId) as { name: string }[]).map((row) => row.name));
+
+/** Adds groups by name, or subgroups of the group `parentId`; `id` is the first new one. */
+export async function createGroups(names: string[], parentId: number | null = null): Promise<ActionResult> {
   const user = await requireUser();
   const wanted = Array.isArray(names) ? [...new Set(names.map((name) => String(name).trim()))] : [];
-  if (wanted.length === 0 || wanted.length > 20 || wanted.some((name) => !name || name.length > 30)) return { ok: false, error: "그룹 이름은 1~30자로 입력하세요." };
-  const taken = new Set((db.prepare("SELECT name FROM groups WHERE user_id = ?").all(user.id) as { name: string }[]).map((row) => row.name));
+  if (wanted.length === 0 || wanted.length > 20 || wanted.some((name) => !name || name.length > MAX_GROUP_NAME)) return { ok: false, error: "그룹 이름은 1~30자로 입력하세요." };
+  if (parentId !== null && ownedIds("groups", user.id, [parentId]).length === 0) return { ok: false, error: "그룹을 찾을 수 없습니다." };
+  if (parentId !== null && groupRow(parentId).parent_id !== null) return { ok: false, error: "소그룹 안에는 그룹을 더 만들 수 없습니다." };
+  const taken = namesIn(user.id, parentId);
   const fresh = wanted.filter((name) => !taken.has(name));
   if (fresh.length === 0) return { ok: false, error: `‘${wanted[0]}’ 그룹이 이미 있습니다.` };
 
   let first: number | undefined;
   transaction(() => {
     let { n } = db.prepare("SELECT coalesce(max(sort_order), -1) + 1 AS n FROM groups WHERE user_id = ?").get(user.id) as { n: number };
-    const insert = db.prepare("INSERT INTO groups (user_id, name, sort_order) VALUES (?, ?, ?) RETURNING id");
+    const insert = db.prepare("INSERT INTO groups (user_id, name, sort_order, parent_id) VALUES (?, ?, ?, ?) RETURNING id");
     for (const name of fresh) {
-      const { id } = insert.get(user.id, name, n++) as { id: number };
+      const { id } = insert.get(user.id, name, n++, parentId) as { id: number };
       first ??= id;
     }
   });
@@ -148,27 +181,62 @@ export async function createGroups(names: string[]): Promise<ActionResult> {
 export async function renameGroup(id: number, name: string): Promise<ActionResult> {
   const user = await requireUser();
   const trimmed = name.trim();
-  if (!trimmed || trimmed.length > 30) return { ok: false, error: "그룹 이름은 1~30자로 입력하세요." };
+  if (!trimmed || trimmed.length > MAX_GROUP_NAME) return { ok: false, error: "그룹 이름은 1~30자로 입력하세요." };
   if (ownedIds("groups", user.id, [id]).length === 0) return { ok: false, error: "그룹을 찾을 수 없습니다." };
-  if (db.prepare("SELECT 1 FROM groups WHERE user_id = ? AND name = ? AND id != ?").get(user.id, trimmed, id)) return { ok: false, error: `‘${trimmed}’ 그룹이 이미 있습니다.` };
+  const group = groupRow(id);
+  if (group.name !== trimmed && namesIn(user.id, group.parent_id).has(trimmed)) return { ok: false, error: `‘${trimmed}’ 그룹이 이미 있습니다.` };
   db.prepare("UPDATE groups SET name = ? WHERE id = ?").run(trimmed, id);
   refresh();
   return { ok: true };
 }
 
+/** The people of a subgroup stay in the group around it; the subgroups of a group stay as groups of their own. */
 export async function deleteGroup(id: number): Promise<ActionResult> {
   const user = await requireUser();
   if (ownedIds("groups", user.id, [id]).length === 0) return { ok: false, error: "그룹을 찾을 수 없습니다." };
+  const group = groupRow(id);
+  let message = "그룹을 삭제했습니다. 친구는 남아 있습니다.";
   transaction(() => {
-    db.prepare("DELETE FROM groups WHERE id = ?").run(id);
+    // A new group may get this id again.
+    if (getFriendWatch().groupId === id) setWatchGroup(group.parent_id);
+    if (group.parent_id !== null) {
+      const members = (db.prepare("SELECT friend_id FROM group_members WHERE group_id = ?").all(id) as { friend_id: number }[]).map((row) => row.friend_id);
+      db.prepare("DELETE FROM groups WHERE id = ?").run(id);
+      joinGroup(group.parent_id, members);
+      message = `소그룹을 삭제했습니다. 사람들은 ‘${groupRow(group.parent_id).name}’ 그룹에 남아 있습니다.`;
+      return;
+    }
+    const inside = db.prepare("SELECT id, name FROM groups WHERE parent_id = ? ORDER BY sort_order, id").all(id) as { id: number; name: string }[];
+    const top = (db.prepare("SELECT id FROM groups WHERE user_id = ? AND parent_id IS NULL ORDER BY sort_order, id").all(user.id) as { id: number }[]).map((row) => row.id);
+    db.prepare("DELETE FROM groups WHERE id = ?").run(id); // parent_id of those inside becomes NULL
+    const taken = new Set((db.prepare("SELECT name FROM groups WHERE user_id = ? AND parent_id IS NULL AND id NOT IN (SELECT value FROM json_each(?))").all(user.id, JSON.stringify(inside.map((row) => row.id))) as { name: string }[]).map((row) => row.name));
+    const lift = db.prepare("UPDATE groups SET name = ? WHERE id = ?");
+    for (const item of inside) {
+      // "1월" of "가망" next to another "1월": "가망 1월".
+      let name = item.name;
+      for (let n = 1; taken.has(name); n++) {
+        // Too long together, the outer name gives way: the other one tells them apart.
+        const own = n > 1 ? `${cut(item.name, MAX_GROUP_NAME - 4)} ${n}` : item.name;
+        name = `${cut(group.name, MAX_GROUP_NAME - own.length - 1)} ${own}`.trim();
+      }
+      taken.add(name);
+      lift.run(name, item.id);
+    }
+    // In their order, where the group was.
+    const place = db.prepare("UPDATE groups SET sort_order = ? WHERE id = ?");
+    top.splice(top.indexOf(id), 1, ...inside.map((row) => row.id));
+    top.forEach((groupId, position) => place.run(position, groupId));
+    if (inside.length > 0) message = `그룹을 삭제했습니다. 안에 있던 소그룹 ${inside.length}개는 따로 남아 있습니다.`;
   });
   refresh();
-  return { ok: true, message: "그룹을 삭제했습니다. 친구는 남아 있습니다." };
+  return { ok: true, message };
 }
 
+/** Up or down among the groups at the top, or among the subgroups of one group. */
 export async function moveGroup(id: number, direction: "up" | "down"): Promise<ActionResult> {
   const user = await requireUser();
-  const order = db.prepare("SELECT id FROM groups WHERE user_id = ? ORDER BY sort_order, id").all(user.id) as { id: number }[];
+  if (ownedIds("groups", user.id, [id]).length === 0) return { ok: true };
+  const order = db.prepare("SELECT id FROM groups WHERE user_id = ? AND parent_id IS ? ORDER BY sort_order, id").all(user.id, groupRow(id).parent_id) as { id: number }[];
   const index = order.findIndex((row) => row.id === id);
   const swapWith = direction === "up" ? index - 1 : index + 1;
   if (index < 0 || swapWith < 0 || swapWith >= order.length) return { ok: true };
@@ -186,42 +254,42 @@ export async function addToGroup(groupId: number, friendIds: number[]): Promise<
   const user = await requireUser();
   if (ownedIds("groups", user.id, [groupId]).length === 0) return { ok: false, error: "그룹을 찾을 수 없습니다." };
   const owned = ownedIds("friends", user.id, friendIds);
-  transaction(() => {
-    const join = db.prepare("INSERT OR IGNORE INTO group_members (group_id, friend_id) VALUES (?, ?)");
-    for (const id of owned) join.run(groupId, id);
-  });
+  transaction(() => joinGroup(groupId, owned));
   refresh();
-  return { ok: true, message: `${owned.length}명을 그룹에 넣었습니다.` };
+  return { ok: true, message: `${owned.length}명을 ‘${groupLabel(groupId)}’ 그룹에 넣었습니다.` };
 }
 
-/** Out of one group and into another in one step: a lead that got further. */
+/** Out of one group (and its subgroups) and into another in one step: a lead that got further. */
 export async function moveToGroup(fromId: number, toId: number, friendIds: number[]): Promise<ActionResult> {
   const user = await requireUser();
   if (fromId === toId || ownedIds("groups", user.id, [fromId, toId]).length !== 2) return { ok: false, error: "그룹을 찾을 수 없습니다." };
   const owned = ownedIds("friends", user.id, friendIds);
   transaction(() => {
-    const leave = db.prepare("DELETE FROM group_members WHERE group_id = ? AND friend_id = ?");
-    const join = db.prepare("INSERT OR IGNORE INTO group_members (group_id, friend_id) VALUES (?, ?)");
-    for (const id of owned) {
-      leave.run(fromId, id);
-      join.run(toId, id);
-    }
+    leaveGroup(fromId, owned);
+    joinGroup(toId, owned);
   });
   refresh();
-  const { name } = db.prepare("SELECT name FROM groups WHERE id = ?").get(toId) as { name: string };
-  return { ok: true, message: `${owned.length}명을 ‘${name}’ 그룹으로 옮겼습니다.` };
+  return { ok: true, message: `${owned.length}명을 ‘${groupLabel(toId)}’ 그룹으로 옮겼습니다.` };
 }
 
+/** Out of a subgroup they stay in the group around it. */
 export async function removeFromGroup(groupId: number, friendIds: number[]): Promise<ActionResult> {
   const user = await requireUser();
   if (ownedIds("groups", user.id, [groupId]).length === 0) return { ok: false, error: "그룹을 찾을 수 없습니다." };
-  const owned = ownedIds("friends", user.id, friendIds);
+  // Somebody who is not in it any more (another window) must not turn up in the group around it.
+  const members = new Set((db.prepare("SELECT m.friend_id FROM group_members m JOIN groups g ON g.id = m.group_id WHERE ? IN (g.id, g.parent_id)").all(groupId) as { friend_id: number }[]).map((row) => row.friend_id));
+  const owned = ownedIds("friends", user.id, friendIds).filter((id) => members.has(id));
+  const { name, parent_id: parent } = groupRow(groupId);
+  if (owned.length === 0) {
+    refresh();
+    return { ok: true, message: `이미 ‘${name}’ 그룹에서 빠져 있습니다.` };
+  }
   transaction(() => {
-    const leave = db.prepare("DELETE FROM group_members WHERE group_id = ? AND friend_id = ?");
-    for (const id of owned) leave.run(groupId, id);
+    leaveGroup(groupId, owned);
+    if (parent !== null) joinGroup(parent, owned);
   });
   refresh();
-  return { ok: true, message: `${owned.length}명을 그룹에서 뺐습니다.` };
+  return { ok: true, message: parent === null ? `${owned.length}명을 그룹에서 뺐습니다.` : `${owned.length}명을 ‘${name}’에서 뺐습니다. ‘${groupRow(parent).name}’ 그룹에는 남아 있습니다.` };
 }
 
 // ---------- saved texts ----------
@@ -424,13 +492,13 @@ export async function createSendJob(formData: FormData): Promise<ActionResult> {
   if (honorific.length > 2000 || talkdown.length > 2000) return { ok: false, error: "메시지는 2000자까지 입력할 수 있습니다." };
   if (problem) return { ok: false, error: problem };
 
-  // Recipients: members of the chosen groups plus individually chosen friends, each friend once.
+  // Recipients: members of the chosen groups and their subgroups plus individually chosen friends, each friend once.
   const ids = new Set(friendIds);
   if (groupIds.length > 0) {
     const placeholders = groupIds.map(() => "?").join(",");
     const members = db
-      .prepare(`SELECT DISTINCT friend_id FROM group_members WHERE group_id IN (${placeholders})`)
-      .all(...groupIds) as { friend_id: number }[];
+      .prepare(`SELECT DISTINCT m.friend_id FROM group_members m JOIN groups g ON g.id = m.group_id WHERE g.id IN (${placeholders}) OR g.parent_id IN (${placeholders})`)
+      .all(...groupIds, ...groupIds) as { friend_id: number }[];
     members.forEach((row) => ids.add(row.friend_id));
   }
   if (ids.size === 0) return { ok: false, error: "받는 사람을 한 명 이상 고르세요." };

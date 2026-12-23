@@ -58,7 +58,7 @@ async function StudentsPanel() {
     guests.set(name, { id: -id, loginId: "", name: callName(name), kakaoName: name, doubt: null, autoOff: false, allCare: false, veteran: null, weekNotes: {}, busy, courses: [] });
   }
   const friendGroups = (await getGroups())
-    .map(({ id, name }) => ({ id, name, names: friends.filter((friend) => friend.groupIds.includes(id)).map((friend) => friend.name) }))
+    .map(({ id, label }) => ({ id, name: label, names: friends.filter((friend) => friend.groupIds.includes(id)).map((friend) => friend.name) }))
     .filter((group) => group.names.length > 0);
   // By hand, the 행정 절차 text is about the period that is open or comes next.
   const period = rules.find((rule) => rule.kind === "admin")!.periods.filter((item) => item.to >= today).sort((a, b) => a.from.localeCompare(b.from))[0];

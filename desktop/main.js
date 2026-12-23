@@ -133,18 +133,32 @@ function waitForExit(onExit, timeoutMs) {
 const CONTROL_KEY = randomBytes(24).toString("base64url");
 
 /** Stops (true) or resumes (false) automatic sending; undefined only asks. Resolves when no send is about to start. */
-async function autoControl(paused) {
+async function autoControl(paused, away) {
   try {
     const res = await fetch(`${APP_ORIGIN}/api/auto/control`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-ninetalk-control": CONTROL_KEY },
-      body: JSON.stringify({ paused }),
+      body: JSON.stringify({ paused, away }),
       signal: AbortSignal.timeout(45_000),
     });
     return res.ok ? await res.json() : null;
   } catch {
     return null; // the server is gone, so nothing can start a send
   }
+}
+
+/**
+ * New KakaoTalk friends are looked for only while nobody uses the PC (web/lib/auto/friends.ts), and that has to stop as
+ * soon as somebody is back: said every 2 seconds then. A locked screen counts as in use: KakaoTalk may not be readable.
+ */
+async function reportAway() {
+  let next = 30_000;
+  if (!quitting) {
+    const away = powerMonitor.getSystemIdleState(60) === "locked" ? 0 : powerMonitor.getSystemIdleTime();
+    const answer = await autoControl(undefined, away);
+    if (answer?.friendsOn === true && away >= 120) next = 2000;
+  }
+  setTimeout(reportAway, next);
 }
 
 /** Automatic notices cannot go out while the PC sleeps: keep it awake as long as any notice is on. */
@@ -699,6 +713,7 @@ async function main() {
   powerMonitor.on("resume", () => license.checkSoon());
   setInterval(updateAwake, 60_000);
   updateAwake();
+  reportAway();
 }
 
 /** Starts the web server and PC program and opens the dashboard window. False when the app is quitting instead. */

@@ -206,18 +206,13 @@ static class FriendListReader
         return sb.ToString();
     }
 
-    /// <param name="then">Runs after the whole list was read, while the friend tab is still open.</param>
-    public static async Task<ReadSummary> ReadAsync(KakaoWindow kakao, Action<FriendName> onName, Func<ReadSummary, Task> then, CancellationToken ct, Action<string> log)
+    /// <summary>Shows the friend tab without an open search, runs <paramref name="work"/> and puts the window back as it was.</summary>
+    public static async Task OnFriendTabAsync(KakaoWindow kakao, Func<Task> work, CancellationToken ct)
     {
-        var debugDir = Environment.GetEnvironmentVariable("NINETALK_DEBUG_DIR");
-        if (!string.IsNullOrEmpty(debugDir)) Directory.CreateDirectory(debugDir);
         var s = Native.GetDpiForWindow(kakao.Main) / 96.0;
         int S(int v) => (int)Math.Round(v * s);
-
         bool wasShown = kakao.MainShown, wasIconic = Native.IsIconic(kakao.Main);
         bool wasFriendTab = kakao.FriendTabSelected, wasChatTab = kakao.ChatTabSelected;
-        var sinceScroll = System.Diagnostics.Stopwatch.StartNew();
-        var session = new ReadSession(s, onName, log, notches => { Wheel(kakao, -120 * notches); sinceScroll.Restart(); });
         try
         {
             if (!wasShown)
@@ -238,6 +233,30 @@ static class FriendListReader
                 KakaoSender.CloseSearch(kakao, s);
                 await Task.Delay(400, ct);
             }
+            await work();
+        }
+        finally
+        {
+            try
+            {
+                if (!wasFriendTab && wasChatTab) Click(kakao.OnlineView, S(TabX), S(ChatTabY));
+                if (!wasShown) Native.ShowWindow(kakao.Main, wasIconic ? Native.SW_SHOWMINNOACTIVE : Native.SW_HIDE);
+            }
+            catch { /* restoring is best effort */ }
+        }
+    }
+
+    /// <param name="then">Runs after the whole list was read, while the friend tab is still open.</param>
+    public static async Task<ReadSummary> ReadAsync(KakaoWindow kakao, Action<FriendName> onName, Func<ReadSummary, Task> then, CancellationToken ct, Action<string> log)
+    {
+        var debugDir = Environment.GetEnvironmentVariable("NINETALK_DEBUG_DIR");
+        if (!string.IsNullOrEmpty(debugDir)) Directory.CreateDirectory(debugDir);
+        var s = Native.GetDpiForWindow(kakao.Main) / 96.0;
+        var sinceScroll = System.Diagnostics.Stopwatch.StartNew();
+        using var session = new ReadSession(s, onName, log, notches => { Wheel(kakao, -120 * notches); sinceScroll.Restart(); });
+        ReadSummary? summary = null;
+        await OnFriendTabAsync(kakao, async () =>
+        {
             await ScrollToTopAsync(kakao, ct);
 
             for (int pageNo = 0; pageNo < MaxPages; pageNo++)
@@ -261,20 +280,10 @@ static class FriendListReader
                 // The names were read meanwhile. Never less than 50 ms: that work may have held up KakaoTalk's own scrolling.
                 await Task.Delay(Math.Max(50, ScrollMs - (int)sinceScroll.ElapsedMilliseconds), ct);
             }
-            var summary = session.Finish();
+            summary = session.Finish();
             await then(summary);
-            return summary;
-        }
-        finally
-        {
-            session.Dispose();
-            try
-            {
-                if (!wasFriendTab && wasChatTab) Click(kakao.OnlineView, S(TabX), S(ChatTabY));
-                if (!wasShown) Native.ShowWindow(kakao.Main, wasIconic ? Native.SW_SHOWMINNOACTIVE : Native.SW_HIDE);
-            }
-            catch { /* restoring is best effort */ }
-        }
+        }, ct);
+        return summary!;
     }
 
     // ---- window operations -------------------------------------------------
@@ -393,6 +402,25 @@ static class FriendListReader
             var guess = height > 28 * s ? null : ReadName(paddle, page, Rectangle.FromLTRB(nameLeft, top - gap, right, bottom + 1 + gap));
             lines.Add(guess?.Candidates ?? Array.Empty<string>());
         }
+    }
+
+    /// <summary>
+    /// The friends a search found, null for one whose name could not be read. By their pictures; when none is seen
+    /// (it may be nearly white), by the lines of text that hold what was searched for. KakaoTalk draws that part of a
+    /// name in a colour, so coloured letters are the name's, too.
+    /// </summary>
+    public static List<FriendName?> ReadFound(Bitmap image, double s, string text)
+    {
+        static string Plain(string name) => string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
+        var page = Analyze(image, s);
+        if (page.Avatars.Count == 0)
+            return (ReadNameLines(image, s) ?? new()).Where(line => line.Any(name => Plain(name).Contains(Plain(text), StringComparison.Ordinal)))
+                .Select(line => (FriendName?)new FriendName(line[0], Uncertain: true) { Guess = new NameGuess(line[0], false, false, line) }).ToList();
+        return page.Avatars.Select(band =>
+        {
+            var guess = Paddle is PaddleRec paddle && NameBox(page, band, (int)(NameLeft * s), coloured: true) is Rectangle box ? ReadName(paddle, page, box) : null;
+            return guess is null ? null : new FriendName(guess.First, Uncertain: !guess.Sure) { Guess = guess };
+        }).ToList();
     }
 
     static Page Analyze(Bitmap image, double s)
@@ -593,7 +621,7 @@ static class FriendListReader
     /// The name's own line inside a row: the rows of near-black pixels right of the avatar. A status
     /// message below the name is grey and falls outside, so only the name goes to OCR.
     /// </summary>
-    static Rectangle? NameBox(Page page, Band band, int nameLeft)
+    static Rectangle? NameBox(Page page, Band band, int nameLeft, bool coloured = false)
     {
         int first = -1, last = -1;
         int right = page.Width - (int)(4 * page.Scale);
@@ -602,8 +630,9 @@ static class FriendListReader
             for (int x = nameLeft; x < right; x++)
             {
                 int p = page.Pixels[y * page.Width + x];
-                int lum = (((p >> 16) & 255) * 299 + ((p >> 8) & 255) * 587 + (p & 255) * 114) / 1000;
-                if (lum >= NameMaxLuminance) continue;
+                int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+                bool isColour = coloured && Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b)) > MinColour;
+                if ((r * 299 + g * 587 + b * 114) / 1000 >= NameMaxLuminance && !isColour) continue;
                 if (first < 0) first = y;
                 last = y;
                 break;
@@ -616,6 +645,7 @@ static class FriendListReader
         return Rectangle.FromLTRB(nameLeft, first - padY, right, last + 1 + padY);
     }
 
+    const int MinColour = 80; // more than the fringes Windows draws around grey letters
     const int NameMaxLuminance = 90; // names are drawn near-black, status messages in grey
 
     /// <summary>Share of characters that are Hangul syllables, Latin letters or spaces.</summary>

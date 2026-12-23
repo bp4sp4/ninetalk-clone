@@ -15,6 +15,7 @@ import {
   startFriendSync,
   stopFriendSync,
 } from "@/lib/daemon";
+import { searchKey } from "@/lib/message";
 import { findPayer, type Payer, type PayerMatch } from "@/lib/payers";
 
 const POLL_MS = 700;
@@ -35,7 +36,20 @@ const payerOf = (item: Pick<Candidate, "key" | "name">, payers: Payer[]) => find
 const preselected = (item: Candidate, payers: Payer[], precise: boolean) =>
   precise && !item.registered && item.kakaoCount === 1 && !item.uncertain && !["number", "misread"].includes(findPayer(item.key, payers)?.how ?? "");
 
-type ReadSummary = { total: number | null; read: number; unreadable: number; unchecked: number; keyword: string | null; precise: boolean };
+/** The PC program is reading, but because the app looks for new friends by itself (lib/auto/friends.ts): not a result to show here. */
+const byItself = () =>
+  fetch("/api/auto")
+    .then((res) => res.json() as Promise<{ readingFriends?: boolean }>)
+    .then((answer) => answer.readingFriends === true, () => false);
+
+/** The PC program's state, and whether it is reading for this page. Asked before and after: the other reading may begin or end in between. */
+async function readingHere(): Promise<{ status: string; reading: boolean }> {
+  const before = await byItself();
+  const { status } = await getDaemonStatus();
+  return { status, reading: status === "GetKaoFriends" && !before && !(await byItself()) };
+}
+
+type ReadSummary = { total: number | null; read: number; unreadable: number; unchecked: number; precise: boolean };
 
 /** paid: this staff member's students who paid on the SD site; null: the office did not send them, undefined: no office. */
 export function KakaoImport({ existingNames, groups, paid }: { existingNames: string[]; groups: Group[]; paid?: Payer[] | null }) {
@@ -44,8 +58,6 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
 
   const [phase, setPhase] = useState<Phase>("checking");
   const [daemonState, setDaemonState] = useState<string>("");
-  const [keyword, setKeyword] = useState("");
-  const [syncKeyword, setSyncKeyword] = useState<string | null>(null);
   const [syncCount, setSyncCount] = useState(0);
   /** Names looked up so far, once the list itself is read. */
   const [checkCount, setCheckCount] = useState<number | null>(null);
@@ -69,9 +81,9 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
   const checkDaemon = useCallback(async () => {
     setPhase("checking");
     try {
-      const { status } = await getDaemonStatus();
+      const { status, reading } = await readingHere();
       setDaemonState(status);
-      setPhase(status === "GetKaoFriends" ? "syncing" : "idle");
+      setPhase(reading ? "syncing" : "idle");
     } catch {
       setPhase("offline");
     }
@@ -89,12 +101,12 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
     let gone = false;
     let silent = 0;
     const timer = setInterval(async () => {
-      const status = await getDaemonStatus().then((answer) => answer.status, () => null);
+      const { status, reading } = await readingHere().catch(() => ({ status: null, reading: false }));
       // One late answer is not a lost connection.
       if (gone || (status === null && ++silent < 2)) return;
       if (status) silent = 0;
       if (status) setDaemonState(status);
-      setPhase(status === null ? "offline" : status === "GetKaoFriends" ? "syncing" : "idle");
+      setPhase(status === null ? "offline" : reading ? "syncing" : "idle");
     }, RECHECK_MS);
     return () => {
       gone = true;
@@ -117,7 +129,6 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
         read: result.friend_list.length,
         unreadable: result.unreadable_count ?? 0,
         unchecked: result.unchecked_count ?? 0,
-        keyword: syncKeyword,
         precise: result.ocr_precise !== false,
       });
       setSelected(new Set(list.filter((item) => preselected(item, payers, result.ocr_precise !== false)).map((item) => item.key)));
@@ -130,7 +141,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
       setNotice({ tone: "error", text: "불러온 친구 목록을 받지 못했습니다. PC 프로그램을 확인해 주세요." });
       setPhase("idle");
     }
-  }, [existing, payers, syncKeyword, setNotice]);
+  }, [existing, payers, setNotice]);
 
   // While syncing, follow the PC program's progress until it returns to Ready.
   useEffect(() => {
@@ -166,11 +177,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
     return () => clearInterval(timer);
   }, [phase, loadResult, setNotice]);
 
-  const start = async (mode: "Start-all" | "Start-search") => {
-    if (mode === "Start-search" && !keyword.trim()) {
-      setNotice({ tone: "error", text: "검색할 이름을 입력하세요." });
-      return;
-    }
+  const start = async () => {
     setNotice(null);
     try {
       const status = await getDaemonStatus();
@@ -179,8 +186,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
         setNotice({ tone: "error", text: `카카오톡이 준비되지 않았습니다: ${DAEMON_STATE_LABELS[status.status] ?? status.status}` });
         return;
       }
-      await startFriendSync(mode, mode === "Start-search" ? keyword.trim() : undefined, existingNames);
-      setSyncKeyword(mode === "Start-search" ? keyword.trim() : null);
+      await startFriendSync("Start-all", undefined, existingNames);
       setSyncCount(0);
       setCheckCount(null);
       setPhase("syncing");
@@ -220,8 +226,8 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
   const personOf = (payer: Payer) => `${payer.name} ${payer.last4}`;
   const foundPayers = new Set([...payerMatches.values()].flatMap((match) => (match?.how === "sure" || match?.how === "name" ? [personOf(match.payer)] : [])));
   const doubtfulCount = [...payerMatches.values()].filter((match) => match?.how === "number" || match?.how === "misread").length;
-  // A search or a read that was stopped does not tell who is missing.
-  const readAll = summary !== null && !summary.keyword && summary.total !== null;
+  // A read that was stopped does not tell who is missing.
+  const readAll = summary !== null && summary.total !== null;
   const lostPayers = payers.filter((payer) => !foundPayers.has(personOf(payer)));
 
   // Search within what was read: the name as read and as corrected, ignoring spaces and case
@@ -229,7 +235,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
   const query = searchKey(filter);
   const matchesFilter = (item: Candidate) => !query || searchKey(item.name).includes(query) || searchKey(item.key).includes(query);
   const uncertainCount = scoped.filter((item) => item.uncertain && !item.registered).length;
-  const searching = query !== "" || Boolean(summary?.keyword);
+  const searching = query !== "";
   const visible = candidates.filter(
     (item) =>
       (searching || !unpaid(item) || touched.has(item.key)) &&
@@ -244,9 +250,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
   const tickable = visible.filter((item) => item.name.trim());
   const allVisibleSelected = tickable.length > 0 && tickable.every(isChecked);
 
-  let nothing = "새로 등록할 친구가 없습니다.";
-  if (summary?.keyword) nothing = candidates.length === 0 ? `${summary.total === null ? "여기까지 읽은 친구 중에는 " : ""}이 글자가 이름에 들어간 친구가 없습니다.` : "찾은 친구는 이미 등록되어 있습니다.";
-  else if (paidOnly && scoped.length === 0) nothing = "카톡 친구 중에 SD에서 결제한 학생을 찾지 못했습니다.";
+  const nothing = paidOnly && scoped.length === 0 ? "카톡 친구 중에 SD에서 결제한 학생을 찾지 못했습니다." : "새로 등록할 친구가 없습니다.";
 
   const select = (keys: string[], on: boolean) =>
     setSelected((current) => {
@@ -328,43 +332,27 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
       )}
 
       {phase === "idle" && (
-        <div className="grid gap-4 md:grid-cols-2">
-          <section className="card flex flex-col p-5">
-            <h2 className="font-bold">친구 전체 불러오기</h2>
-            <p className="mt-1 flex-1 text-sm text-muted">
-              친구 탭을 끝까지 읽은 뒤, 이름이 맞는지 한 명씩 카카오톡 검색으로 확인합니다. 친구가 1,000명이면 20분 넘게 걸릴 수 있고, 그동안 PC 카카오톡을 건드리지 마세요. 카카오톡 창을 세로로 길게
-              늘려 두면 더 빨리 끝납니다.
-            </p>
-            <button type="button" className="btn btn-kakao mt-4" onClick={() => start("Start-all")}>
-              전체 불러오기
+        <section className="card p-5">
+          <h2 className="text-[17px] font-bold">시작하기 전에</h2>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-[15px] text-body">
+            <li>윈도우에서는 친구가 1,000명이면 20분 넘게 걸릴 수 있어요.</li>
+            <li>끝날 때까지 PC 카카오톡을 만지지 말아 주세요.</li>
+            <li>카카오톡 창을 세로로 길게 늘려 두면 더 빨리 끝나요.</li>
+          </ul>
+          <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <button type="button" className="btn btn-kakao" onClick={start}>
+              불러오기 시작
             </button>
-          </section>
-          <section className="card flex flex-col p-5">
-            <h2 className="font-bold">이름으로 찾아 불러오기</h2>
-            <p className="mt-1 text-sm text-muted">
-              이 글자가 이름에 들어간 친구만 가져옵니다. 그래도 친구 목록은 끝까지 읽으니, 한두 명이면{" "}
-              <Link href="/friends" className="text-accent underline">
-                친구 관리
+            <p className="text-sm text-muted">
+              몇 명만 넣을 거면{" "}
+              <Link href="/friends?add=find" className="text-accent underline">
+                이름으로 찾기
               </Link>
-              에서 이름을 직접 추가하는 것이 빠릅니다.
+              가 훨씬 빨라요.
             </p>
-            <form
-              className="mt-4 flex gap-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                start("Start-search");
-              }}
-            >
-              <input className="input" placeholder="예: 김, 사장님" value={keyword} maxLength={20} onChange={(event) => setKeyword(event.target.value)} />
-              <button type="submit" className="btn btn-primary shrink-0">
-                찾기
-              </button>
-            </form>
-          </section>
-          {daemonState && daemonState !== "Ready" && (
-            <p className="text-sm text-muted md:col-span-2">현재 PC 프로그램 상태: {DAEMON_STATE_LABELS[daemonState] ?? daemonState}</p>
-          )}
-        </div>
+          </div>
+          {daemonState && daemonState !== "Ready" && <p className="mt-3 text-sm text-muted">현재 PC 프로그램 상태: {DAEMON_STATE_LABELS[daemonState] ?? daemonState}</p>}
+        </section>
       )}
 
       {phase === "syncing" && (
@@ -479,7 +467,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
                   {nothing}{" "}
                   {paidOnly && !searching && "결제하지 않은 친구는 위에서 이름으로 검색해 주세요. "}
                   <Link href="/friends" className="text-accent underline">
-                    친구 관리로 가기
+                    친구 목록으로 가기
                   </Link>
                 </>
               )}
@@ -520,7 +508,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
               <option value="">그룹 없이</option>
               {groups.map((group) => (
                 <option key={group.id} value={group.id}>
-                  {group.name} 그룹에 넣기
+                  {group.label} 그룹에 넣기
                 </option>
               ))}
             </select>
@@ -534,11 +522,6 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
   );
 }
 
-/** For the name search: composed Hangul, no spaces, lower case. */
-function searchKey(text: string) {
-  return text.normalize("NFC").replace(/\s+/g, "").toLowerCase();
-}
-
 function PayerTag({ match: { payer, how } }: { match: PayerMatch }) {
   if (how === "sure") return <span className="rounded bg-ok-soft px-1.5 py-0.5 text-[11px] text-ok">결제한 학생</span>;
   const why = {
@@ -550,14 +533,10 @@ function PayerTag({ match: { payer, how } }: { match: PayerMatch }) {
 }
 
 function ReadSummaryBar({ summary }: { summary: ReadSummary }) {
-  const { total, read, unreadable, unchecked, keyword, precise } = summary;
+  const { total, read, unreadable, unchecked, precise } = summary;
   // Fewer rows than KakaoTalk's own count (and not explained by unreadable rows): some friends were skipped.
-  const missing = !keyword && total !== null ? total - read - unreadable : 0;
-  const head = keyword
-    ? `'${keyword}'(이)가 들어간 이름 ${read}명을 찾았습니다`
-    : total !== null
-      ? `PC 카카오톡 친구 ${total}명 중 ${read}명을 읽었습니다`
-      : `PC 카카오톡에서 친구 ${read}명을 읽었습니다`;
+  const missing = total !== null ? total - read - unreadable : 0;
+  const head = total !== null ? `PC 카카오톡 친구 ${total}명 중 ${read}명을 읽었습니다` : `PC 카카오톡에서 친구 ${read}명을 읽었습니다`;
   return (
     <div className="border-b border-border bg-fill px-4 py-3 text-sm">
       <p className="font-medium">
@@ -583,12 +562,11 @@ function ReadSummaryBar({ summary }: { summary: ReadSummary }) {
       )}
       {unreadable > 0 && (
         <p className="mt-0.5 text-xs text-muted">
-          {keyword ? "이름을 읽지 못한 친구는 검색 결과에서 빠졌을 수 있습니다. " : "읽지 못한 친구는 목록에 없습니다. "}
-          필요하면{" "}
-          <Link href="/friends" className="text-accent underline">
-            친구 관리
-          </Link>
-          에서 이름을 직접 추가하세요.
+          읽지 못한 친구는 목록에 없습니다. 필요하면{" "}
+          <Link href="/friends?add=find" className="text-accent underline">
+            이름으로 찾아
+          </Link>{" "}
+          추가하세요.
         </p>
       )}
     </div>

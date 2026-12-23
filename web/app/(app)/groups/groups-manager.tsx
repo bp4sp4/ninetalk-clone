@@ -10,6 +10,7 @@ import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
 import { addFriends, addToGroup, createGroups, deleteGroup, moveGroup, moveToGroup, removeFromGroup, renameGroup, updateFriend } from "@/lib/actions";
 import type { Friend, Group, LastSent } from "@/lib/data";
+import { innermost } from "@/lib/groups";
 import { parseNames } from "@/lib/message";
 import { putPick, useSent } from "@/lib/pick";
 
@@ -30,7 +31,7 @@ function agoText(last: LastSent | undefined, today: string) {
 }
 
 /** Asks which group. Buttons, not a menu that acts at once: on Windows an arrow key alone changes a closed menu. */
-function GroupSheet({ title, groups, from, onChoose, onClose }: { title: string; groups: Group[]; /** The group they are in now, which they can also stay in. */ from: string | null; onChoose: (groupId: number, keep: boolean) => void; onClose: () => void }) {
+function GroupSheet({ title, groups, from, within, onChoose, onClose }: { title: string; groups: Group[]; /** The group they are in now, which they can also stay in. */ from: string | null; /** It has subgroups they may be in. */ within: boolean; onChoose: (groupId: number, keep: boolean) => void; onClose: () => void }) {
   const [keep, setKeep] = useState(false);
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -56,7 +57,7 @@ function GroupSheet({ title, groups, from, onChoose, onClose }: { title: string;
         {groups.map((item) => (
           <li key={item.id}>
             <button type="button" className="btn min-h-12 w-full justify-between" onClick={() => onChoose(item.id, keep)}>
-              <span className="truncate">{item.name}</span>
+              <span className="truncate">{item.label}</span>
               <span className="text-sm font-normal text-muted">{item.memberCount}명</span>
             </button>
           </li>
@@ -65,7 +66,7 @@ function GroupSheet({ title, groups, from, onChoose, onClose }: { title: string;
       {from !== null && (
         <label className="mt-4 flex cursor-pointer items-center gap-3 text-[15px]">
           <input type="checkbox" className="check" checked={keep} onChange={(event) => setKeep(event.target.checked)} />
-          <span>‘{from}’ 그룹에도 그대로 두기</span>
+          <span>{within ? `지금 있는 ‘${from}’ 그룹과 소그룹에도 그대로 두기` : `‘${from}’ 그룹에도 그대로 두기`}</span>
         </label>
       )}
       <button type="button" className="btn mt-4 w-full" onClick={onClose}>
@@ -100,9 +101,13 @@ export function GroupsManager({
   const [chosen, setChosen] = useState<View | null>(null);
   /** The name of the group being made; null: the form is closed. */
   const [newName, setNewName] = useState<string | null>(null);
+  /** The same for a subgroup of the group shown. */
+  const [newInside, setNewInside] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [oldestFirst, setOldestFirst] = useState(false);
+  /** Of a group with subgroups: only those in none of them. */
+  const [looseOnly, setLooseOnly] = useState(false);
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [adding, setAdding] = useState(false);
@@ -116,7 +121,10 @@ export function GroupsManager({
   // The group shown may have been deleted.
   const view: View = chosen !== null && (typeof chosen === "string" || groups.some((item) => item.id === chosen)) ? chosen : (groups[0]?.id ?? "all");
   const group = typeof view === "number" ? groups.find((item) => item.id === view)! : null;
-  const groupNames = useMemo(() => new Map(groups.map((item) => [item.id, item.name])), [groups]);
+  const inside = useMemo(() => groups.filter((item) => item.parentId === group?.id), [groups, group]);
+  const outer = group?.parentId ? groups.find((item) => item.id === group.parentId)! : null;
+  /** Inside the group shown, the name of a subgroup is enough. */
+  const groupNames = useMemo(() => new Map(groups.map((item) => [item.id, item.parentId !== null && item.parentId === group?.id ? item.name : item.label])), [groups, group]);
   const students = useMemo(() => new Set(studentNames), [studentNames]);
   const ungrouped = useMemo(() => friends.filter((friend) => friend.groupIds.length === 0).length, [friends]);
 
@@ -124,11 +132,14 @@ export function GroupsManager({
     () => friends.filter((friend) => (view === "all" ? true : view === "none" ? friend.groupIds.length === 0 : friend.groupIds.includes(view))),
     [friends, view],
   );
+  const loose = useMemo(() => (inside.length > 0 ? people.filter((friend) => !inside.some((item) => friend.groupIds.includes(item.id))) : []), [people, inside]);
+  const onlyLoose = looseOnly && inside.length > 0;
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const found = q ? people.filter((friend) => friend.name.toLowerCase().includes(q) || friend.memo.toLowerCase().includes(q)) : people;
+    const from = onlyLoose ? loose : people;
+    const found = q ? from.filter((friend) => friend.name.toLowerCase().includes(q) || friend.memo.toLowerCase().includes(q)) : from;
     return oldestFirst ? [...found].sort((a, b) => (lastSent[a.name]?.day ?? "").localeCompare(lastSent[b.name]?.day ?? "")) : found;
-  }, [people, query, oldestFirst, lastSent]);
+  }, [people, loose, onlyLoose, query, oldestFirst, lastSent]);
   const found = useMemo(() => {
     const q = addQuery.trim().toLowerCase();
     return q && group ? friends.filter((friend) => !friend.groupIds.includes(group.id) && friend.name.toLowerCase().includes(q)) : [];
@@ -147,7 +158,9 @@ export function GroupsManager({
 
   const open = (next: View) => {
     setChosen(next);
+    setNewInside(null);
     setRenaming(null);
+    setLooseOnly(false);
     setQuery("");
     setVisible(PAGE_SIZE);
     setAdding(false);
@@ -162,9 +175,9 @@ export function GroupsManager({
       if (!next.delete(id)) next.add(id);
       return next;
     });
-  const create = (names: string[]) =>
+  const create = (names: string[], parentId: number | null = null) =>
     run(
-      () => createGroups(names),
+      () => createGroups(names, parentId),
       (result) => {
         setNewName(null);
         open(result.id!);
@@ -186,7 +199,7 @@ export function GroupsManager({
   const write = (receivers: Friend[]) => {
     const inGroup = group !== null && receivers.every((friend) => friend.groupIds.includes(group.id));
     const whole = inGroup && receivers.length === people.length; // also when all were ticked
-    putPick({ groupId: whole ? group.id : null, title: whole ? group.name : inGroup ? `${group.name}에서 고른 사람` : "고른 친구", friends: receivers.map(({ id, name }) => ({ id, name })) });
+    putPick({ groupId: whole ? group.id : null, title: whole ? group.label : inGroup ? `${group.label}에서 고른 사람` : "고른 친구", friends: receivers.map(({ id, name }) => ({ id, name })) });
     router.push(writePage);
   };
   const saveMemo = () => {
@@ -218,7 +231,8 @@ export function GroupsManager({
         <GroupSheet
           title={group ? `${placing.who}을 어느 그룹으로 옮길까요?` : `${placing.who}을 어느 그룹에 넣을까요?`}
           groups={others}
-          from={group?.name ?? null}
+          from={group?.label ?? null}
+          within={inside.length > 0}
           onChoose={putIn}
           onClose={() => setPlacing(null)}
         />
@@ -254,26 +268,30 @@ export function GroupsManager({
           )}
           {groups.length > 0 && (
             <div className="mt-4 mb-1.5 flex items-baseline gap-2 px-1">
-              <h2 className="text-[17px] font-bold">내 그룹 {groups.length}개</h2>
+              <h2 className="text-[17px] font-bold">내 그룹 {groups.filter((item) => item.parentId === null).length}개</h2>
               {groups.length > 1 && <p className="ml-auto text-sm text-muted">▲▼로 순서 바꾸기</p>}
             </div>
           )}
           <ul className="max-h-[50vh] space-y-1.5 overflow-y-auto">
-            {groups.map((item, index) => (
-              <li key={item.id} className="flex items-center gap-1">
-                <div className="min-w-0 flex-1">{tab(item.id, item.name, item.memberCount)}</div>
-                {groups.length > 1 && (
-                  <>
-                    <button type="button" className="btn min-h-11 px-2.5" aria-label={`${item.name} 위로`} title="위로" disabled={pending || index === 0} onClick={() => move(item.id, "up")}>
-                      ▲
-                    </button>
-                    <button type="button" className="btn min-h-11 px-2.5" aria-label={`${item.name} 아래로`} title="아래로" disabled={pending || index === groups.length - 1} onClick={() => move(item.id, "down")}>
-                      ▼
-                    </button>
-                  </>
-                )}
-              </li>
-            ))}
+            {groups.map((item) => {
+              const siblings = groups.filter((other) => other.parentId === item.parentId);
+              const index = siblings.indexOf(item);
+              return (
+                <li key={item.id} className={`flex items-center gap-1 ${item.parentId === null ? "" : "ml-3 border-l-2 border-border pl-2"}`}>
+                  <div className="min-w-0 flex-1">{tab(item.id, item.name, item.memberCount)}</div>
+                  {siblings.length > 1 && (
+                    <>
+                      <button type="button" className="btn min-h-11 px-2.5" aria-label={`${item.label} 위로`} title="위로" disabled={pending || index === 0} onClick={() => move(item.id, "up")}>
+                        ▲
+                      </button>
+                      <button type="button" className="btn min-h-11 px-2.5" aria-label={`${item.label} 아래로`} title="아래로" disabled={pending || index === siblings.length - 1} onClick={() => move(item.id, "down")}>
+                        ▼
+                      </button>
+                    </>
+                  )}
+                </li>
+              );
+            })}
           </ul>
           {groups.length === 0 && (
             <div className="mt-3 rounded-2xl bg-accent-soft p-4 text-[15px]">
@@ -310,7 +328,7 @@ export function GroupsManager({
           ) : (
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="mr-auto text-xl font-bold">
-                {group ? group.name : view === "all" ? "모든 카톡 친구" : "그룹 없는 친구"} <span className="text-accent">{people.length}명</span>
+                {group ? group.label : view === "all" ? "모든 카톡 친구" : "그룹 없는 친구"} <span className="text-accent">{people.length}명</span>
               </h2>
               {group && (
                 <>
@@ -334,11 +352,72 @@ export function GroupsManager({
                 className="btn text-danger"
                 disabled={pending}
                 onClick={async () => {
-                  if (await ask({ title: `‘${group.name}’ 그룹을 지울까요?`, body: "그룹만 없어지고, 카톡 친구와 메모는 그대로 남습니다.", yes: "지우기" })) run(() => deleteGroup(group.id), () => setChosen(null));
+                  if (await ask({
+                    title: `‘${group.label}’ 그룹을 지울까요?`,
+                    body: outer
+                      ? `소그룹만 없어지고, 사람들은 ‘${outer.name}’ 그룹에 그대로 남습니다.`
+                      : inside.length > 0
+                        ? `그룹만 없어지고, 카톡 친구와 메모는 그대로 남습니다. 안에 있는 소그룹 ${inside.length}개는 지워지지 않고 따로 남습니다.`
+                        : "그룹만 없어지고, 카톡 친구와 메모는 그대로 남습니다.",
+                    yes: "지우기",
+                  })) run(() => deleteGroup(group.id), () => setChosen(outer?.id ?? null));
                 }}
               >
                 그룹 지우기
               </button>
+            </div>
+          )}
+
+          {group && !outer && renaming === null && (
+            <div className="mt-3 flex flex-wrap items-center gap-2" role="group" aria-label="소그룹">
+              {inside.map((item) => (
+                <button key={item.id} type="button" className="chip min-h-11" onClick={() => open(item.id)}>
+                  {item.name} {item.memberCount}명
+                </button>
+              ))}
+              {inside.length > 0 && (loose.length > 0 || onlyLoose) && (
+                <button
+                  type="button"
+                  className="chip min-h-11"
+                  aria-pressed={onlyLoose}
+                  onClick={() => {
+                    setLooseOnly(!onlyLoose);
+                    setVisible(PAGE_SIZE);
+                  }}
+                >
+                  소그룹 없는 사람 {loose.length}명
+                </button>
+              )}
+              {newInside === null ? (
+                <button type="button" className="btn" disabled={pending} onClick={() => setNewInside("")}>
+                  + 소그룹 만들기
+                </button>
+              ) : (
+                <form
+                  className="flex flex-wrap gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (newInside.trim()) create([newInside], group.id);
+                  }}
+                >
+                  <input
+                    className="input max-w-56"
+                    aria-label={`‘${group.name}’ 안에 만들 소그룹 이름`}
+                    placeholder="소그룹 이름 (예: 1월 문의)"
+                    value={newInside}
+                    autoFocus
+                    maxLength={30}
+                    onChange={(event) => setNewInside(event.target.value)}
+                    onKeyDown={(event) => event.key === "Escape" && setNewInside(null)}
+                  />
+                  <button type="submit" className="btn btn-primary" disabled={pending || !newInside.trim()}>
+                    만들기
+                  </button>
+                  <button type="button" className="btn" onClick={() => setNewInside(null)}>
+                    취소
+                  </button>
+                </form>
+              )}
             </div>
           )}
 
@@ -371,11 +450,16 @@ export function GroupsManager({
                     <button type="button" className="underline-offset-2 hover:underline" onClick={() => setPasted("")}>
                       이름 여러 개 붙여 넣기
                     </button>
+                    {outer && (
+                      <button type="button" className="underline-offset-2 hover:underline" onClick={() => (open(outer.id), setLooseOnly(true))}>
+                        ‘{outer.name}’ 그룹 사람 중에서 고르기
+                      </button>
+                    )}
                     <button type="button" className="underline-offset-2 hover:underline" onClick={() => open("none")}>
                       그룹 없는 친구에서 고르기
                     </button>
-                    <Link href="/friends/import" className="underline-offset-2 hover:underline">
-                      카카오톡에서 새 친구 불러오기
+                    <Link href="/friends?add=find" className="underline-offset-2 hover:underline">
+                      카톡에서 새 친구 추가
                     </Link>
                   </div>
                 </>
@@ -431,12 +515,12 @@ export function GroupsManager({
                   </button>
                   {others.length > 0 && members.length > 0 && (
                     <button type="button" className="btn" disabled={pending} onClick={() => setPlacing({ ids: members.map((friend) => friend.id), who: `${members.length}명` })}>
-                      {group ? `${some}다른 그룹으로` : "그룹에 넣기"}
+                      {group ? `${some}${inside.length > 0 ? "소그룹·다른 그룹으로" : "다른 그룹으로"}` : "그룹에 넣기"}
                     </button>
                   )}
                   {group && members.length > 0 && (
                     <button type="button" className="btn" disabled={pending} onClick={() => run(() => removeFromGroup(group.id, members.map((friend) => friend.id)), () => untick(members.map((friend) => friend.id)))}>
-                      {some}그룹에서 빼기
+                      {some}{outer ? "소그룹에서 빼기" : "그룹에서 빼기"}
                     </button>
                   )}
                   <button type="button" className="btn btn-primary" disabled={pending} onClick={() => write(checked)}>
@@ -451,7 +535,7 @@ export function GroupsManager({
 
           <ul className="mt-1">
             {shown.slice(0, visible).map((friend) => {
-              const elsewhere = friend.groupIds.filter((id) => id !== group?.id);
+              const elsewhere = innermost(friend.groupIds, groups).filter((id) => id !== group?.id);
               return (
                 <li key={friend.id} className={`flex items-start gap-3 rounded-2xl px-2 py-2.5 ${selected.has(friend.id) ? "bg-accent-soft" : "hover:bg-fill"}`}>
                   <input type="checkbox" className="check mt-0.5" aria-label={`${friend.name} 고르기`} checked={selected.has(friend.id)} onChange={() => toggle(friend.id)} />
@@ -519,13 +603,13 @@ export function GroupsManager({
                 <>
                   <p>아직 카톡 친구가 없어요.</p>
                   <Link href="/friends/import" className="btn btn-kakao mt-3">
-                    카카오톡에서 불러오기
+                    카톡 친구 불러오기
                   </Link>
                 </>
               ) : query.trim() ? (
                 "찾는 사람이 없어요."
               ) : group ? (
-                "아직 아무도 없어요. 위의 ‘사람 넣기’를 눌러 주세요."
+                onlyLoose ? "모두 소그룹에 들어 있어요." : "아직 아무도 없어요. 위의 ‘사람 넣기’를 눌러 주세요."
               ) : (
                 "모두 그룹에 들어 있어요."
               )}
