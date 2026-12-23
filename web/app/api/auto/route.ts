@@ -1,4 +1,4 @@
-import { askedNow, foundNow, isReading } from "@/lib/auto/control";
+import { askedNow, foundNow, isLooking, isReading } from "@/lib/auto/control";
 import { findNow } from "@/lib/auto/find";
 import { autoStatus, cancelRun } from "@/lib/auto/status";
 import { requireUser } from "@/lib/auth";
@@ -7,7 +7,7 @@ import { requireUser } from "@/lib/auth";
 
 export async function GET() {
   await requireUser();
-  return Response.json({ ...autoStatus(), readingFriends: isReading() || findNow().on, askedFriends: askedNow() > 0, foundFriends: foundNow(), finding: findNow() }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ ...autoStatus(), readingFriends: isReading() || findNow().on || isLooking(), askedFriends: askedNow() > 0, foundFriends: foundNow(), finding: findNow() }, { headers: { "Cache-Control": "no-store" } });
 }
 
 /** POST { cancel: run id } */

@@ -12,6 +12,15 @@ const LINKS = [
   { href: "/office", label: "오피스", icon: "M4 21V5l8-2v18M12 8h8v13M2 21h20M7.5 8.5h1M7.5 12.5h1M7.5 16.5h1M15.5 12.5h1M15.5 16.5h1" },
 ] as const;
 
+/** What the pages are called, also those not in the menu. */
+export const PAGE_NAMES: Record<string, string> = {
+  ...Object.fromEntries(LINKS.map(({ href, label }) => [href, label])),
+  "/friends?add": "새 친구 추가",
+  "/friends/import": "카톡 친구 불러오기",
+  "/compose": "메시지 작성",
+  "/dashboard": "홈",
+};
+
 export function NavLinks() {
   const pathname = usePathname();
   return (

@@ -458,8 +458,8 @@ export function GroupsManager({
                     <button type="button" className="underline-offset-2 hover:underline" onClick={() => open("none")}>
                       그룹 없는 친구에서 고르기
                     </button>
-                    <Link href="/friends/import" className="underline-offset-2 hover:underline">
-                      카카오톡에서 새 친구 불러오기
+                    <Link href="/friends?add=find" className="underline-offset-2 hover:underline">
+                      카톡에서 새 친구 추가
                     </Link>
                   </div>
                 </>
@@ -603,7 +603,7 @@ export function GroupsManager({
                 <>
                   <p>아직 카톡 친구가 없어요.</p>
                   <Link href="/friends/import" className="btn btn-kakao mt-3">
-                    카카오톡에서 불러오기
+                    카톡 친구 불러오기
                   </Link>
                 </>
               ) : query.trim() ? (

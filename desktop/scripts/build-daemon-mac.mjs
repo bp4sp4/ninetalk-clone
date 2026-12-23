@@ -17,6 +17,7 @@ if (process.platform !== "darwin") {
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
-execFileSync("swiftc", ["-O", path.join(source, "KakaoMac", "main.swift"), "-o", path.join(out, "kakao-mac")], { stdio: "inherit" });
+// The target: without it the program only runs on the macOS it was built on, or newer.
+execFileSync("swiftc", ["-O", "-target", "arm64-apple-macosx15.0", path.join(source, "KakaoMac", "main.swift"), "-o", path.join(out, "kakao-mac")], { stdio: "inherit" });
 copyFileSync(path.join(source, "server.mjs"), path.join(out, "server.mjs"));
 console.log(`Mac PC program built to ${out}`);

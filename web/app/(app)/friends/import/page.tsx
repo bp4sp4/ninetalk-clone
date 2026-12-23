@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { Suspense } from "react";
 import { PageHeader, PanelSkeleton } from "@/components/page-header";
 import { getFriends, getGroups } from "@/lib/data";
@@ -15,13 +14,9 @@ export default function FriendImportPage() {
   return (
     <>
       <PageHeader
-        title="카카오톡 친구 불러오기"
-        description="PC 카카오톡의 친구 목록을 읽어 와서, 고른 친구만 한 번에 등록합니다."
-      >
-        <Link href="/friends" className="btn">
-          ← 친구 관리
-        </Link>
-      </PageHeader>
+        title="카톡 친구 불러오기"
+        description="카카오톡 친구 목록을 읽어 온 뒤, 고른 친구만 한 번에 넣어요."
+      />
       <Suspense fallback={<PanelSkeleton />}>
         <ImportPanel />
       </Suspense>

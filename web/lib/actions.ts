@@ -117,10 +117,11 @@ export async function setFriendWatch(on: boolean, groupId: number | null): Promi
 /** "지금 확인": the watcher reads the friends right away (go), or stops reading them. */
 export async function checkNewFriends(go: boolean): Promise<ActionResult> {
   await requireUser();
-  if (go && !getFriendWatch().on) return { ok: false, error: "먼저 ‘새 카톡 친구 자동 추가’를 켜 주세요." };
+  if (go && !getFriendWatch().on) return { ok: false, error: "먼저 ‘자동으로 찾아 넣기’를 켜 주세요." };
   if (go && isPaused()) return { ok: false, error: "지금은 확인할 수 없습니다. 잠시 뒤 다시 눌러 주세요." };
   if (go) ask();
   else endAsked();
+  refresh();
   return { ok: true };
 }
 

@@ -16,7 +16,7 @@ dotnet run
 트레이에 아이콘이 생기고 `http://localhost:47301/` 이 열립니다. 우클릭 메뉴에 상태, 마지막 작업, "친구 읽기 중단", "종료"가 있습니다.
 
 - `web` 의 `npm run mock-daemon` 과 포트가 같습니다. **가짜 데몬은 끄고** 실행하세요(안 끄면 "포트를 열지 못했습니다" 창이 뜹니다).
-- 웹(`npm run dev`)에서 **친구 관리 > 카카오톡 친구 불러오기**(`/friends/import`)로 확인합니다.
+- 웹(`npm run dev`)에서 **카톡 친구 > 카톡 친구 불러오기**(`/friends/import`)로 확인합니다.
 - 배포용 exe: `dotnet publish -c Release -r win-x64 --self-contained false` → `bin/Release/net8.0-windows10.0.19041.0/win-x64/publish/NineTalkDaemon.exe`
 - 허용 Origin 기본값은 `http://localhost:3000`(웹 개발 서버)과 `http://127.0.0.1:47300`(데스크톱 앱). 바꾸려면 환경변수 `NINETALK_ALLOWED_ORIGINS=http://localhost:3000,...`. 데스크톱 앱이 데몬을 직접 띄울 때는 앱 주소만 넣어 실행합니다.
 - 데스크톱 앱에 넣을 때는 `desktop` 에서 `npm run build:daemon`(self-contained 게시 → `desktop/build/daemon`). 자세한 것은 [`../desktop/README.md`](../desktop/README.md).

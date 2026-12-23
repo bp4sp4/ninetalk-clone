@@ -1,7 +1,7 @@
 import "server-only";
 // The desktop app stops automatic sending before it quits or locks: stopping the PC program's current job alone would
 // let the next announced notice start (desktop/main.js, app/api/auto/control).
-type Control = { paused: boolean; starting: boolean; away?: { seconds: number; at: number }; reading?: boolean; asked?: number; presses?: number; found?: Found[] };
+type Control = { paused: boolean; starting: boolean; away?: { seconds: number; at: number }; reading?: boolean; asked?: number; presses?: number; found?: Found[]; looking?: boolean };
 /** A new name seen while the friends are still being read. */
 export type Found = { name: string; uncertain: boolean };
 const control = ((globalThis as unknown as { ninetalkAutoControl?: Control }).ninetalkAutoControl ??= { paused: false, starting: false });
@@ -18,6 +18,10 @@ export const awaySeconds = () => (control.away && Math.abs(Date.now() - control.
 /** The friends are being read by itself (friends.ts), not because somebody asked for it. */
 export const setReading = (value: boolean) => void (control.reading = value);
 export const isReading = () => control.reading === true;
+
+/** One friend is being looked up by name (look.ts). */
+export const setLooking = (value: boolean) => void (control.looking = value);
+export const isLooking = () => control.looking === true;
 
 /**
  * Somebody pressed "지금 확인": the friends are read although the PC is in use, until it is done or they stop it. Each

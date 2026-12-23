@@ -12,7 +12,7 @@ import { db, getSetting, setSetting, transaction } from "../db";
 import { registerFriends } from "../friends-store";
 import { findPayer } from "../payers";
 import { currentSnapshot } from "../students";
-import { askedNow, awaySeconds, endAsked, foundNow, isPaused, setFound, setReading } from "./control";
+import { askedNow, awaySeconds, endAsked, foundNow, isLooking, isPaused, setFound, setReading } from "./control";
 import { isWhole, judge, newNames, plain } from "./new-friends";
 import { runsWith } from "./store";
 
@@ -151,6 +151,7 @@ async function check(asked: number) {
   const userId = upsertLocalUser();
   const known = [...registeredNames(userId), ...seenNames(), ...getFriendWatch().doubtful];
   if (!mayRead(since, asked)) return;
+  if (isLooking()) return asked ? say("이름으로 친구를 찾고 있어 확인하지 못했습니다. 끝난 뒤 다시 눌러 주세요.") : undefined;
   lastTry = { since, at: Date.now() };
   if (asked) say("");
   setReading(true);
@@ -232,7 +233,7 @@ function take(userId: number, watch: FriendWatch, result: KakaoFriendList) {
   const friends = result.friend_list;
   const total = result.kakao_friend_count ?? null;
   const now = Date.now();
-  if (result.ocr_precise === false) return change({ checkedAt: now, note: "이 PC에서는 이름을 정확히 읽을 수 없어 자동으로 추가하지 않습니다. ‘카카오톡에서 불러오기’로 확인해 주세요." });
+  if (result.ocr_precise === false) return change({ checkedAt: now, note: "이 PC에서는 이름을 정확히 읽을 수 없어 자동으로 추가하지 않습니다. ‘카톡 친구 불러오기’로 확인해 주세요." });
   // No number: the reading was stopped on the way.
   if (total === null) return failed();
   const registered = registeredNames(userId);
@@ -245,7 +246,7 @@ function take(userId: number, watch: FriendWatch, result: KakaoFriendList) {
     transaction(() => {
       for (const { name } of friends) see.run(name);
       keepNames(friends, []);
-      change({ ready: true, total, checkedAt: now, doubtful: [], note: left > 0 ? `켤 때 이미 있던 카톡 친구 중 등록하지 않은 ${left}명은 추가하지 않았습니다. 그중에 넣을 사람이 있으면 ‘카카오톡에서 불러오기’로 추가해 주세요.` : "" });
+      change({ ready: true, total, checkedAt: now, doubtful: [], note: left > 0 ? `켤 때 이미 있던 카톡 친구 중 등록하지 않은 ${left}명은 추가하지 않았습니다. 그중에 넣을 사람이 있으면 ‘카톡 친구 불러오기’로 추가해 주세요.` : "" });
     });
     return;
   }
@@ -261,7 +262,7 @@ function take(userId: number, watch: FriendWatch, result: KakaoFriendList) {
   const payers = currentSnapshot()?.payers ?? [];
   const { fresh, doubtful, tooMany } = judge(friends, [...registered, ...seen, ...watch.doubtful], grown, (name) => unchecked || ["number", "misread"].includes(findPayer(name, payers)?.how ?? ""), lastNames().map(([name]) => name));
   if (tooMany) {
-    return change({ checkedAt: now, note: `처음 보는 이름이 한꺼번에 ${fresh.length + doubtful.length}명 나와 추가하지 않았습니다. 다른 카카오톡 계정이 아닌지 확인하고 ‘카카오톡에서 불러오기’로 추가해 주세요. 추가하지 않으려면 껐다가 다시 켜 주세요.` });
+    return change({ checkedAt: now, note: `처음 보는 이름이 한꺼번에 ${fresh.length + doubtful.length}명 나와 추가하지 않았습니다. 다른 카카오톡 계정이 아닌지 확인하고 ‘카톡 친구 불러오기’로 추가해 주세요. 추가하지 않으려면 껐다가 다시 켜 주세요.` });
   }
   const lost = grown - fresh.length - doubtful.length;
   transaction(() => {

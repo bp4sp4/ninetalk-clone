@@ -201,7 +201,7 @@ export function OfficeView({ people, checks, friendNames, received, problem, fin
           <section className="card flex flex-wrap items-center gap-3 p-5">
             <p className="mr-auto text-[15px]">카톡 친구를 먼저 불러와야 같은 사람인지 확인할 수 있어요.</p>
             <Link href="/friends/import" className="btn btn-kakao">
-              카카오톡에서 불러오기
+              카톡 친구 불러오기
             </Link>
           </section>
         ) : (

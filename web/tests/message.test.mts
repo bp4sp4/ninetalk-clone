@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { attachmentsProblem, MAX_TOTAL_BYTES } from "../lib/attachments.ts";
 import { fillByHand } from "../lib/auto/rules.ts";
-import { MAX_MESSAGES, MESSAGE_BREAK, messagesProblem, splitMessages } from "../lib/message.ts";
+import { MAX_MESSAGES, MESSAGE_BREAK, messagesProblem, parseNames, splitMessages } from "../lib/message.ts";
 
 test("several messages are one text with breaks", () => {
   assert.deepEqual(splitMessages(["안녕하세요", " ", "둘째 줄\n이어서 ", ""].join(MESSAGE_BREAK)), ["안녕하세요", "둘째 줄\n이어서"]);
@@ -24,4 +24,8 @@ test("any number of files, up to what they are together", () => {
   const files = (count: number, size: number) => Array.from({ length: count }, (_, i) => ({ name: `${i}.pdf`, type: "application/pdf", size }));
   assert.equal(attachmentsProblem(files(40, 1024 * 1024)), null);
   assert.match(attachmentsProblem(files(3, MAX_TOTAL_BYTES / 2.5))!, /100MB/);
+});
+
+test("names pasted from a spreadsheet are its first column", () => {
+  assert.deepEqual(parseNames("이름\t번호\n홍길동1234\t010\n김철수, 이영희\n"), ["홍길동1234", "김철수", "이영희"]);
 });

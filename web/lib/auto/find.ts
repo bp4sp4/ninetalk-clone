@@ -6,7 +6,7 @@ import { db, transaction } from "../db";
 import { registerFriends } from "../friends-store";
 import { goneNames } from "../office-leads";
 import { isSame, searchTexts, type FindResult, type Lead, type LeadMatch } from "../leads";
-import { isPaused, isReading } from "./control";
+import { isLooking, isPaused, isReading } from "./control";
 import { getFriendWatch, groupOf, sendComing } from "./friends";
 
 const POLL_MS = 500;
@@ -35,6 +35,7 @@ export async function startFind(userId: number, leads: readonly Lead[], all: rea
   if (find.on) return "이미 찾고 있습니다.";
   if (leads.length === 0) return "카톡에서 찾아볼 사람이 없습니다.";
   if (isReading()) return "지금 새 카톡 친구를 확인하고 있습니다. 끝난 뒤 다시 눌러 주세요.";
+  if (isLooking()) return "‘이름으로 찾기’로 친구를 찾고 있습니다. 끝난 뒤 다시 눌러 주세요.";
   if (isPaused()) return "지금은 찾을 수 없습니다. 잠시 뒤 다시 눌러 주세요.";
   if (sendComing()) return "곧 보낼 카톡이 있습니다. 다 보낸 뒤 다시 눌러 주세요.";
   Object.assign(find, { on: true, done: 0, total: leads.length, stop: false, note: "", ok: true, result: null });
@@ -78,7 +79,7 @@ export async function startFind(userId: number, leads: readonly Lead[], all: rea
 }
 
 /** The latest first: the PC program tries the search with the first ones, and old ones may be gone from KakaoTalk. */
-const registered = (userId: number) => (db.prepare("SELECT name FROM friends WHERE user_id = ? ORDER BY id DESC").all(userId) as { name: string }[]).map((row) => row.name);
+export const registered = (userId: number) => (db.prepare("SELECT name FROM friends WHERE user_id = ? ORDER BY id DESC").all(userId) as { name: string }[]).map((row) => row.name);
 
 async function finish(userId: number, leads: readonly Lead[], searched: boolean) {
   const say = (ok: boolean, note: string) => void Object.assign(find, { ok, note });
