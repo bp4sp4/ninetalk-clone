@@ -6,12 +6,12 @@ import type { ActionResult } from "./actions";
 import { db, transaction } from "./db";
 import { addJobFiles, filesOf, insertJob, storeFiles } from "./jobs";
 import { forgetEmptyRuns, getSender } from "./auto/store";
-import { CARE_END, CARE_START, isActive, mayStillGet } from "./auto/rules";
-import { localDate } from "./auto/schedule";
+import { CARE_END, CARE_START } from "./auto/rules";
 import { MAX_MESSAGE, MESSAGE_BREAK, messagesProblem, splitMessages } from "./message";
 import { isCalled } from "./payers";
 import { SPEED_PRESETS } from "./send-speed";
 import { fetchDraft, OfficeError, WISHES, type Wish } from "./office";
+import { isStudent, tieStudents } from "./student-links";
 import { currentSnapshot, doubtsNow, refreshSnapshot, studentLinks } from "./students";
 import { isReason, personalPart, type Reason } from "./today";
 
@@ -28,8 +28,6 @@ export async function reloadStudents(): Promise<ActionResult> {
   }
 }
 
-const isStudent = (id: unknown): id is number => Number.isInteger(id) && (currentSnapshot()?.courses.some((course) => course.studentId === id) ?? false);
-
 /** Ties students to KakaoTalk friends by name; an empty name removes the tie. One that cannot be tied keeps what it had. */
 export async function linkStudents(links: { studentId: number; kakaoName: string }[]): Promise<ActionResult> {
   await requireUser();
@@ -37,26 +35,7 @@ export async function linkStudents(links: { studentId: number; kakaoName: string
     return { ok: false, error: "학생 정보가 바뀌었습니다. 새로 불러온 뒤 다시 해 주세요." };
   }
   if (links.some((link) => link.kakaoName.trim().length > 50)) return { ok: false, error: "카톡 이름은 50자까지입니다." };
-  const taken: string[] = [];
-  const courses = currentSnapshot()?.courses ?? [];
-  const today = localDate(new Date());
-  transaction(() => {
-    for (const { studentId, kakaoName } of links) {
-      const name = kakaoName.trim();
-      // Two students on one friend: that friend would get the other one's notices.
-      const other = name ? (db.prepare("SELECT student_id FROM student_links WHERE kakao_name = ? AND student_id != ?").get(name, studentId) as { student_id: number } | undefined) : undefined;
-      const holder = other && courses.find((course) => course.studentId === other.student_id && mayStillGet(course, today));
-      if (holder) {
-        taken.push(`‘${name}’은(는) 이미 ${holder.name}(${holder.loginId}) 학생과 연결되어 있습니다.${isActive(holder) ? "" : ` 그 학생은 ${holder.statusName} 상태이고, 종강일이 지나면 바꿀 수 있습니다.`}`);
-        continue;
-      }
-      // Somebody who left, canceled or finished would hold the name for ever.
-      if (other) db.prepare("DELETE FROM student_links WHERE student_id = ?").run(other.student_id);
-      db.prepare("DELETE FROM student_links WHERE student_id = ?").run(studentId);
-      if (name) db.prepare("INSERT INTO student_links (student_id, kakao_name) VALUES (?, ?)").run(studentId, name);
-    }
-    forgetEmptyRuns();
-  });
+  const taken = transaction(() => tieStudents(links));
   refresh();
   const done = links.length - taken.length;
   if (taken.length > 0) {

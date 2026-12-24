@@ -49,13 +49,36 @@ export function useSent(clear: () => void) {
   }, []);
 }
 
-let reviewed: { jobId: number; at: number } | null = null;
+let reviewed: { jobId: number; account: string | null; at: number } | null = null;
 
-/** This request was looked over person by person a moment ago: 발송 내역 sends it without asking again. Never by an address, which could be opened any time. */
-export const markReviewed = (jobId: number) => void (reviewed = { jobId, at: Date.now() });
-/** Whether it was; true only once. */
-export function takeReviewed(jobId: number): boolean {
+/**
+ * "Send" was answered for this request a moment ago: 발송 내역 sends it without asking again. Never by an address, which
+ * could be opened any time. account: the KakaoTalk it was said to go out from (kakao_account in /status).
+ */
+export const markReviewed = (jobId: number, account: string | null) => void (reviewed = { jobId, account, at: Date.now() });
+/** The answer for this request, only once; null: it has to be asked. */
+export function takeReviewed(jobId: number): { account: string | null } | null {
   const mark = reviewed;
   reviewed = null;
-  return mark?.jobId === jobId && Date.now() - mark.at < KEEP_MS;
+  return mark?.jobId === jobId && Date.now() - mark.at < KEEP_MS ? mark : null;
+}
+
+let fromMenu: string | null = null;
+const shownPages = new Map<string, () => void>();
+
+/** A page was chosen in the menu, also the one that is shown already. */
+export function openFromMenu(href: string) {
+  const again = shownPages.get(href);
+  if (again) again();
+  else fromMenu = href;
+}
+/** Runs when the page is opened from the menu: there it starts from the whole list, whoever it was showing before. */
+export function useMenuOpen(href: string, begin: () => void) {
+  const begun = useEffectEvent(begin);
+  useEffect(() => {
+    if (fromMenu === href) begun();
+    fromMenu = null;
+    shownPages.set(href, () => begun());
+    return () => void shownPages.delete(href);
+  }, [href]);
 }

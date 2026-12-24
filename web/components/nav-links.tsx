@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { openFromMenu } from "@/lib/pick";
 
 const LINKS = [
   { href: "/students", label: "학생 카톡", icon: "M4 5h16v11H9l-5 4z" },
@@ -31,6 +32,7 @@ export function NavLinks() {
           <Link
             key={link.href}
             href={link.href}
+            onClick={() => openFromMenu(link.href)}
             aria-current={active ? "page" : undefined}
             className={`flex min-h-12 shrink-0 items-center gap-3 rounded-2xl px-3.5 text-[15px] transition ${
               active ? "bg-accent-soft font-bold text-accent" : "font-medium text-body hover:bg-fill"

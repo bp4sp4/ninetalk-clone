@@ -373,7 +373,7 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
             {attachments.length > 0 && (
               <label className="mt-3 flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={imageFirst} onChange={(event) => setImageFirst(event.target.checked)} />
-                사진·파일을 글보다 먼저 보내기
+                사진·파일을 문구보다 먼저 보내기
               </label>
             )}
             <p className="mt-3 text-xs text-muted">

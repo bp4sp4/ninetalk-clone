@@ -43,7 +43,6 @@ export type JobSummary = {
   /** Only PC programs with "multi" in /status can send it: several messages, more files than before, or somebody by the student's name. */
   multi: boolean;
   createdAt: string;
-  failures: { name: string; error: string | null }[];
 };
 
 type FriendRow = {
@@ -120,11 +119,22 @@ export async function getGroups(): Promise<Group[]> {
   }));
 }
 
-export type SavedText = { id: number; label: string; text: string };
+/** files: photos and files kept with it, in send order; their bytes come from /api/saved-file. */
+export type SavedText = { id: number; label: string; text: string; imageFirst: boolean; files: { id: number; name: string; mime: string }[] };
 
 export async function getSavedTexts(): Promise<SavedText[]> {
   const user = await requireUser();
-  return (db.prepare("SELECT id, label, text FROM saved_texts WHERE user_id = ? ORDER BY id").all(user.id) as SavedText[]).map(({ id, label, text }) => ({ id, label, text }));
+  const rows = db.prepare("SELECT id, label, text, image_first FROM saved_texts WHERE user_id = ? ORDER BY id").all(user.id) as { id: number; label: string; text: string; image_first: number }[];
+  const files = db
+    .prepare("SELECT f.id, f.text_id, f.file_name, f.mime FROM saved_text_files f JOIN saved_texts t ON t.id = f.text_id WHERE t.user_id = ? ORDER BY f.id")
+    .all(user.id) as { id: number; text_id: number; file_name: string; mime: string }[];
+  return rows.map(({ id, label, text, image_first }) => ({
+    id,
+    label,
+    text,
+    imageFirst: image_first === 1,
+    files: files.filter((file) => file.text_id === id).map((file) => ({ id: file.id, name: file.file_name, mime: file.mime })),
+  }));
 }
 
 /** The newest requests; with a query, those whose text, memo or receivers contain it. */
@@ -160,10 +170,6 @@ export async function getJobs(query = "", limit = 50): Promise<JobSummary[]> {
     multi: number;
   }[];
 
-  const failuresOf = db.prepare(
-    "SELECT name, error FROM send_job_recipients WHERE job_id = ? AND status = 'failed' ORDER BY id LIMIT 100",
-  );
-
   return rows.map((row) => ({
     id: row.id,
     title: row.title,
@@ -176,11 +182,6 @@ export async function getJobs(query = "", limit = 50): Promise<JobSummary[]> {
     documentCount: row.document_count,
     multi: row.multi === 1 || row.file_count > OLD_MAX_ATTACHMENTS,
     createdAt: row.created_at,
-    // node:sqlite rows have a null prototype, which React will not pass to a Client Component.
-    failures:
-      row.failed > 0
-        ? (failuresOf.all(row.id) as { name: string; error: string | null }[]).map(({ name, error }) => ({ name, error }))
-        : [],
   }));
 }
 

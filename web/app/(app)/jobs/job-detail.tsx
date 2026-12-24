@@ -1,23 +1,28 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Messages, reasonOf, sentLabel, SENT_STYLE } from "@/components/history-sheet";
 import type { useConfirm } from "@/components/confirm-sheet";
 import { useAction } from "@/components/use-action";
 import { getJobPeople, resendJob, setJobMemo, type SentTo } from "@/lib/actions";
-import { AUTO_TITLE, certainlyNot } from "@/lib/daemon";
+import { AUTO_TITLE, certainlyNot, getDaemonStatus, NAME_ERRORS } from "@/lib/daemon";
 import type { JobSummary } from "@/lib/data";
-import { putPick } from "@/lib/pick";
+import { markReviewed, putPick } from "@/lib/pick";
+import { accountNote, needsOf, sendProblem } from "@/lib/send-check";
+import { NameFix } from "./name-fix";
 
 /** Who got what in one request, a memo about it, and sending it again. */
-export function JobDetail({ job, writePage, action, ask, busy }: { job: JobSummary; writePage: "/students" | "/compose"; action: ReturnType<typeof useAction>; ask: ReturnType<typeof useConfirm>["ask"]; /** A send is running or being asked about. */ busy: boolean }) {
+export function JobDetail({ job, onlyMissed, writePage, action, ask, busy }: { job: JobSummary; /** Opened to see who did not get it. */ onlyMissed: boolean; writePage: "/students" | "/compose"; action: ReturnType<typeof useAction>; ask: ReturnType<typeof useConfirm>["ask"]; /** A send is running or being asked about. */ busy: boolean }) {
   const { pending, run, setNotice } = action;
   const router = useRouter();
   const saving = useAction(); // its own: saving the memo must not turn off a button being pressed
   const [people, setPeople] = useState<SentTo[] | null>(null);
   const [everybody, setEverybody] = useState(false);
   const [memo, setMemo] = useState(job.memo);
+  const [failedOnly, setFailedOnly] = useState(onlyMissed);
+  /** Whose KakaoTalk name is being corrected. */
+  const [fixing, setFixing] = useState<number | null>(null);
 
   // Again whenever the list of requests is: a send fills it, and another request may have reached these people.
   useEffect(() => {
@@ -38,10 +43,40 @@ export function JobDetail({ job, writePage, action, ask, busy }: { job: JobSumma
   const who = toMissed ? missed : (people ?? []);
   const got = who.length - who.filter((person) => missed.includes(person)).length;
   const automatic = job.title.startsWith(AUTO_TITLE);
+  const asking = useRef(false);
+  /** Everything is asked before the request is made: one that was declined must not stay in the list. */
   const again = async () => {
-    if (got > 0 && !(await ask({ title: "같은 문구를 한 번 더 보낼까요?", body: `${got}명은 이미 받았거나 받았을 수 있습니다. 같은 문구가 한 번 더 갑니다.`, yes: "한 번 더 보내기" }))) return;
-    run(() => resendJob(job.id, toMissed ? "missed" : "all"), (result) => router.push(`/jobs?send=${result.id}`));
+    if (asking.current) return;
+    asking.current = true;
+    setNotice(null);
+    try {
+      const daemon = await getDaemonStatus().catch(() => null);
+      const problem = sendProblem(daemon, needsOf(job));
+      if (problem) return setNotice({ tone: "error", text: problem });
+      const note = accountNote(daemon);
+      const body = [
+        got > 0 && `${got}명은 이미 받았거나 받았을 수 있습니다. 같은 문구가 한 번 더 갑니다.`,
+        `${job.fileCount > 0 ? "그때 붙인 사진·파일도 함께 보냅니다. " : ""}실제로 전송되며 되돌릴 수 없습니다. 보내는 동안 PC 카카오톡은 건드리지 마세요.`,
+        note && `주의: ${note}`,
+      ].filter(Boolean).join("\n\n");
+      if (!(await ask({ title: `${who.length}명에게 같은 문구를 다시 보낼까요?`, body, yes: "다시 보내기" }))) return;
+      // The dialog may have been open for a while.
+      const now = await getDaemonStatus().catch(() => null);
+      const changed = sendProblem(now, needsOf(job));
+      if (changed) return setNotice({ tone: "error", text: changed });
+      run(
+        () => resendJob(job.id, toMissed ? "missed" : "all"),
+        (result) => {
+          markReviewed(result.id!, daemon?.kakao_account ?? null);
+          router.push(`/jobs?send=${result.id}`);
+        },
+      );
+    } finally {
+      asking.current = false;
+    }
   };
+  const failed = people?.filter((person) => !person.again && (person.status === "failed" || (over && person.status === "pending"))) ?? [];
+  const listed = failedOnly && failed.length > 0 ? failed : (people ?? []);
   const saveMemo = () => {
     if (memo.trim() !== job.memo) saving.run(() => setJobMemo(job.id, memo));
   };
@@ -70,23 +105,28 @@ export function JobDetail({ job, writePage, action, ask, busy }: { job: JobSumma
         <>
           {over && people.length > 0 && (
             <div className="mt-3 rounded-2xl bg-surface p-3.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="mr-auto text-[15px] font-bold">다시 보내기</span>
-                {missed.length > 0 && missed.length < people.length && (
-                  <span className="flex gap-1.5" role="group" aria-label="다시 받을 사람">
-                    <button type="button" className="chip" aria-pressed={toMissed} onClick={() => setEverybody(false)}>
-                      못 받은 {missed.length}명만
-                    </button>
-                    <button type="button" className="chip" aria-pressed={!toMissed} onClick={() => setEverybody(true)}>
-                      전체 {people.length}명
-                    </button>
-                  </span>
+              <p className="text-[15px] font-bold">다시 보내기</p>
+              {missed.length > 0 && missed.length < people.length && (
+                <div className="mt-1 flex flex-wrap gap-x-5" role="radiogroup" aria-label="다시 받을 사람">
+                  {[
+                    { all: false, label: `못 받은 ${missed.length}명만` },
+                    { all: true, label: `받은 사람까지 ${people.length}명 모두` },
+                  ].map(({ all, label }) => (
+                    <label key={label} className="flex min-h-10 cursor-pointer items-center gap-2 text-[15px]">
+                      <input type="radio" name={`again-${job.id}`} className="check" checked={toMissed === !all} onChange={() => setEverybody(all)} />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              )}
+              <div className="mt-2 flex flex-wrap gap-2">
+                {!automatic && (
+                  <button type="button" className="btn btn-primary" disabled={pending || busy} onClick={again}>
+                    {who.length}명에게 같은 문구로 보내기
+                  </button>
                 )}
-                <button type="button" className="btn" disabled={pending || busy || automatic} onClick={again}>
-                  같은 문구로
-                </button>
-                <button type="button" className="btn btn-primary" disabled={pending} onClick={otherText}>
-                  다른 문구로
+                <button type="button" className={`btn ${automatic ? "btn-primary" : ""}`} disabled={pending} onClick={otherText}>
+                  문구 새로 쓰기
                 </button>
               </div>
               <p className="mt-2 text-sm text-muted">
@@ -97,19 +137,44 @@ export function JobDetail({ job, writePage, action, ask, busy }: { job: JobSumma
               </p>
             </div>
           )}
-          <ul className="mt-3 max-h-80 overflow-y-auto">
-            {people.map((person) => (
+          {failed.length > 0 && failed.length < people.length && (
+            <div className="mt-3 flex gap-1.5" role="group" aria-label="받은 사람 목록">
+              <button type="button" className="chip not-aria-pressed:bg-surface" aria-pressed={!failedOnly} onClick={() => setFailedOnly(false)}>
+                전체 {people.length}명
+              </button>
+              <button type="button" className="chip not-aria-pressed:bg-surface" aria-pressed={failedOnly} onClick={() => setFailedOnly(true)}>
+                못 받은 사람 {failed.length}명
+              </button>
+            </div>
+          )}
+          <ul className="mt-2 max-h-[60vh] overflow-y-auto">
+            {listed.map((person) => (
               <li key={person.id}>
                 <details className="py-1">
                   <summary className="cursor-pointer text-[15px]">
                     <span className="font-medium">{person.status === "pending" ? person.name : person.nameThen}</span>
                     {person.status !== "pending" && person.name !== person.nameThen && <span className="text-sm text-muted"> (지금 이름 {person.name})</span>}
                     {person.byName && <span className="text-sm text-muted"> (학생 이름으로 찾음)</span>} <span className={`tag ml-1 ${SENT_STYLE[person.status]}`}>{person.status === "pending" && over ? "안 보냄" : sentLabel(person)}</span>
-                    {person.again && <span className="tag ml-1 bg-fill-strong text-body">다른 발송으로 받음</span>}
+                    {person.again && <span className="tag ml-1 bg-fill-strong text-body">이미 받음</span>}
                     {person.error && <span className="ml-1.5 text-sm text-muted">{reasonOf(person.error)}</span>}
                   </summary>
                   <Messages text={person.text} className="mt-1 mb-2 rounded-2xl bg-surface p-3.5" />
                 </details>
+                {person.status === "failed" && !person.again && NAME_ERRORS.has(person.error ?? "") &&
+                  (fixing === person.id ? (
+                    <NameFix person={person} ask={ask} busy={busy} onClose={() => setFixing(null)} />
+                  ) : person.name !== person.nameThen && !person.byName ? (
+                    <p className="mb-2 ml-4 text-sm text-ok">
+                      {over ? "이름을 고쳤어요. 위에서 다시 보내면 이 이름으로 가요." : "이름을 고쳤어요. 이 발송이 끝난 뒤 여기서 다시 보낼 수 있어요."}{" "}
+                      <button type="button" className="text-muted underline underline-offset-2" onClick={() => setFixing(person.id)}>
+                        다시 고치기
+                      </button>
+                    </p>
+                  ) : (
+                    <button type="button" className="btn mb-2 ml-4 min-h-9 bg-surface px-3 text-sm" aria-label={`${person.name} 카톡 이름 고치기`} onClick={() => setFixing(person.id)}>
+                      카톡 이름 고치기
+                    </button>
+                  ))}
               </li>
             ))}
           </ul>

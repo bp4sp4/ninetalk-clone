@@ -13,6 +13,9 @@ function compare(a: number[], b: number[]) {
   return at < 0 ? 0 : a[at] - b[at];
 }
 
+/** Two versions as text, e.g. "0.1.9" and "0.1.10"; one that is no version is older than any. */
+export const compareVersions = (a: string, b: string) => compare(numbers(a) ?? [-1, 0, 0], numbers(b) ?? [-1, 0, 0]);
+
 /** The newest release with an installer for this kind of PC, when it is newer than the app; otherwise null. */
 export function newerRelease(releases: unknown, current: string, platform: string): Update | null {
   let best = numbers(current);

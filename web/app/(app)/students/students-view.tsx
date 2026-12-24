@@ -5,20 +5,22 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { AttachmentsField } from "@/components/attachments-field";
 import { useConfirm } from "@/components/confirm-sheet";
+import { FilterMenu } from "@/components/filter-menu";
 import { HistorySheet } from "@/components/history-sheet";
 import { NoticeBar } from "@/components/notice-bar";
 import { PickedOutside } from "@/components/picked-outside";
 import { useAction } from "@/components/use-action";
 import { deleteText, saveText } from "@/lib/actions";
-import { attachmentsProblem } from "@/lib/attachments";
+import { attachmentsProblem, inSendOrder, isImageType, OLD_MAX_ATTACHMENTS } from "@/lib/attachments";
 import { blankLeft, CARE_START, dayWordProblem, fillByHand, forStudent, manualMatches, TOKENS, tokenValues } from "@/lib/auto/rules";
 import { MESSAGE_BREAK, messagesProblem, splitMessages } from "@/lib/message";
-import { markReviewed, markSent, usePick } from "@/lib/pick";
+import { markReviewed, markSent, useMenuOpen, usePick } from "@/lib/pick";
 import { findPayer, friendsOfStudents, isCalled, oddName, type Payer } from "@/lib/payers";
 import type { SavedText } from "@/lib/data";
 import type { Course } from "@/lib/sd/types";
 import type { Wish } from "@/lib/office";
 import { createStudentJob, draftText, linkStudents, reloadStudents, setAllCare, setAutoOff } from "@/lib/student-actions";
+import { CONDITIONS, conditionsOf, meets, type Condition } from "@/lib/student-filter";
 import { FIRST_TEXT, type Group, type Reason } from "@/lib/today";
 import { MessagesField } from "./messages-field";
 import { ReviewSheet, type ReviewItem } from "./review-sheet";
@@ -28,18 +30,11 @@ export type Student = { id: number; loginId: string; name: string; kakaoName: st
   doubt: string | null;
  autoOff: boolean; allCare: boolean; /** Got a 보훈 coupon on the SD site: not in 올케어반; null: it does not say, 올케어반 is marked by hand. */ veteran: boolean | null; /** course id -> its exam weeks and the weeks not attended so far. */ weekNotes: Record<number, { midWeek: number | null; midDates: string | null; finalWeek: number | null; finalDates: string | null; missed: number[] }>; /** Why not to write today without a look, e.g. "오늘 보냄". */ busy: string | null; courses: Course[] };
 
-const CONDITIONS = {
-  all: { label: "전체", test: () => true },
-  under50: { label: "진도 50% 미만", test: (course: Course) => course.progress !== null && course.progress < 50 },
-  under80: { label: "진도 80% 미만", test: (course: Course) => course.progress !== null && course.progress < 80 },
-  mid: { label: "중간고사 안 봄", test: (course: Course) => !course.midTaken },
-  final: { label: "기말고사 안 봄", test: (course: Course) => !course.finalTaken },
-  guest: { label: "SD 회원 아님", test: () => false },
-} as const;
-type Condition = keyof typeof CONDITIONS;
-/** What somebody was ticked for: the courses a filter showed then (none: all of them), and its condition. friend: the KakaoTalk name of a friend who is no student. */
-type Tick = { courses: number[]; condition: Condition; friend?: string };
-const ALL_COURSES: Tick = { courses: [], condition: "all" };
+const PROGRESS = conditionsOf("progress").map((value) => ({ value, label: `진도 ${CONDITIONS[value].label}` }));
+const EXAMS = conditionsOf("exam").map((value) => ({ value, label: CONDITIONS[value].label }));
+/** What somebody was ticked for: the courses a filter showed then (none: all of them), and its conditions. friend: the KakaoTalk name of a friend who is no student. */
+type Tick = { courses: number[]; conditions: Condition[]; friend?: string };
+const ALL_COURSES: Tick = { courses: [], conditions: [] };
 
 /** Which class a student is in: 보훈 on the SD site, or 올케어반. */
 const CLASSES = {
@@ -47,6 +42,7 @@ const CLASSES = {
   care: { label: "올케어반", test: (student: Student) => student.allCare },
 } as const;
 type StudentClass = keyof typeof CLASSES;
+const CLASS_OPTIONS = (Object.keys(CLASSES) as StudentClass[]).map((value) => ({ value, label: CLASSES[value].label }));
 
 const NOBODY: string[] = [];
 /** The course list's columns: 과목, 진도, 중간, 기말. */
@@ -61,9 +57,27 @@ function Exam({ taken, dates, end, today }: { taken: boolean; dates: string | nu
   return <span className="text-muted">{dates ?? "미응시"}</span>;
 }
 
+/** What the text can say about a friend who is no student. */
+const FRIEND_TOKENS = ["{이름}", "{담당자}", "{담당자번호}"] as const;
 /** While nobody is chosen: only a {표시} the program does not know is worth asking about. */
 const SHOWN_VALUES = Object.fromEntries(TOKENS.map((token) => [token, token]));
 const DEFAULT_TEXT = "{이름}님, 안녕하세요. 한평생교육원입니다.\n";
+
+/** The saved text (내 문구) a photo or file came from. withText: it belongs to that text, and goes when the text goes. */
+const savedFrom = new WeakMap<File, { id: number; withText: boolean }>();
+async function savedFile(file: SavedText["files"][number], saved: SavedText): Promise<File> {
+  const response = await fetch(`/api/saved-file?id=${file.id}`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`${response.status}`);
+  const loaded = new File([await response.arrayBuffer()], file.name, { type: file.mime });
+  savedFrom.set(loaded, { id: saved.id, withText: saved.text !== "" });
+  return loaded;
+}
+/** "메시지 2개 · 사진 3장": what is in a saved text besides one message. */
+function partsOf({ text, files }: SavedText) {
+  const messages = splitMessages(text).length;
+  const photos = files.filter((file) => isImageType(file.mime)).length;
+  return [messages > 1 && `메시지 ${messages}개`, photos > 0 && `사진 ${photos}장`, files.length > photos && `파일 ${files.length - photos}개`].filter(Boolean).join(" · ");
+}
 
 const REASON_STYLE: Record<Reason, string> = {
   due: "bg-danger-soft text-danger",
@@ -117,7 +131,9 @@ export function StudentsView({
   const action = useAction();
   const { pending: saving, notice, setNotice, run } = action;
   const ai = useAction(); // its message stands next to its buttons, far below the page's own
-  const pending = saving || ai.pending;
+  /** The photos of a saved text are on their way. */
+  const [loadingText, setLoadingText] = useState(false);
+  const pending = saving || ai.pending || loadingText;
   const router = useRouter();
   const { ask, sheet } = useConfirm();
 
@@ -128,10 +144,14 @@ export function StudentsView({
   }, [router]);
 
   const [query, setQuery] = useState("");
-  const [semester, setSemester] = useState("");
-  const [lecture, setLecture] = useState("");
-  const [condition, setCondition] = useState<Condition>("all");
-  const [studentClass, setStudentClass] = useState<StudentClass | null>(null);
+  /** Which of the two lists is shown. */
+  const [tab, setTab] = useState<"students" | "friends">("students");
+  // Of each filter several can be chosen: any of them is enough. Every filter with something chosen has to fit.
+  const [semesterIds, setSemesterIds] = useState<number[]>([]);
+  const [lectureNames, setLectureNames] = useState<string[]>([]);
+  const [conditions, setConditions] = useState<Condition[]>([]);
+  const [studentClasses, setStudentClasses] = useState<StudentClass[]>([]);
+  const [groupIds, setGroupIds] = useState<number[]>([]);
   /** Everybody ticked, also those a search, filter or group hides now. */
   const [selected, setSelected] = useState<ReadonlyMap<number, Tick>>(new Map());
   const [editing, setEditing] = useState<{ id: number; name: string } | null>(null);
@@ -158,7 +178,7 @@ export function StudentsView({
   const [imageFirst, setImageFirst] = useState(false);
   /** The reason whose students are shown; null: everybody. */
   const [reason, setReason] = useState<Reason | null>(null);
-  /** The people of a friend group, or the ones picked on the 가망·그룹 page: only they are shown. */
+  /** The people handed over by another page (가망·그룹, 오피스, 카톡 친구, 발송 내역): only they are shown. */
   const [picked, setPicked] = useState<{ groupId: number | null; title: string; names: Set<string>; from: string[] | null } | null>(null);
   /** Picked and not ticked yet: the list may still be the one from before they were registered. */
   const [toTick, setToTick] = useState<Set<string>>(new Set());
@@ -177,23 +197,35 @@ export function StudentsView({
     () => [...new Map(students.flatMap((student) => student.courses.map((course) => [course.semester.id, course.semester] as const))).values()].sort((a, b) => b.start.localeCompare(a.start)),
     [students],
   );
+  // Chosen ones that are not offered any more do not filter.
+  const semester = useMemo(() => semesterIds.filter((id) => semesters.some((item) => item.id === id)), [semesterIds, semesters]);
   const lectures = useMemo(
-    () => [...new Set(students.flatMap((student) => student.courses.filter((course) => !semester || String(course.semester.id) === semester).map((course) => course.lecture)))].sort(),
+    () => [...new Set(students.flatMap((student) => student.courses.filter((course) => semester.length === 0 || semester.includes(course.semester.id)).map((course) => course.lecture)))].sort(),
     [students, semester],
   );
+  const lecture = useMemo(() => lectureNames.filter((name) => lectures.includes(name)), [lectureNames, lectures]);
+  /** A course these do not have is not chosen any more: it must not come back later unseen. */
+  const chooseSemesters = (ids: number[]) => {
+    const offered = new Set(students.flatMap((student) => student.courses.filter((course) => ids.length === 0 || ids.includes(course.semester.id)).map((course) => course.lecture)));
+    setSemesterIds(ids);
+    setLectureNames(lecture.filter((name) => offered.has(name)));
+  };
+  const inGroups = useMemo(() => {
+    const chosen = friendGroups.filter((item) => groupIds.includes(item.id));
+    return chosen.length > 0 ? new Set(chosen.flatMap((item) => item.names)) : null;
+  }, [friendGroups, groupIds]);
 
   // The courses that pass the filters: shown in the list, and the ones {과목} and {진도율} talk about.
   const coursesOf = useMemo(() => {
-    const { test } = CONDITIONS[condition];
     return new Map(
       [...students, ...guests].map((student) => [
         student.id,
         student.courses.filter(
-          (course) => (!semester || String(course.semester.id) === semester) && (!lecture || course.lecture === lecture) && test(course) && (!notes || notes.get(student.id)?.[course.id] !== undefined),
+          (course) => (semester.length === 0 || semester.includes(course.semester.id)) && (lecture.length === 0 || lecture.includes(course.lecture)) && meets(course, conditions) && (!notes || notes.get(student.id)?.[course.id] !== undefined),
         ),
       ]),
     );
-  }, [students, guests, semester, lecture, condition, notes]);
+  }, [students, guests, semester, lecture, conditions, notes]);
   if (arrivedText) {
     setArrivedText(null);
     // The card may have been closed meanwhile: then the text is not for whoever is shown now.
@@ -205,22 +237,33 @@ export function StudentsView({
       setTemplate(text);
     }
   }
-  /** Who passes the filters; the search is on top of that. */
+  const narrowed = semester.length > 0 || lecture.length > 0 || conditions.length > 0;
+  /** Who is among the students and passes the filters, and the same of the friends; the search is on top of that. */
+  const lists = useMemo(() => {
+    const among = (student: Student) => (!picked || isAmong(student, picked.names)) && (!inGroups || inGroups.has(student.kakaoName ?? ""));
+    return {
+      students: students.filter((student) => coursesOf.get(student.id)!.length > 0 && (studentClasses.length === 0 || studentClasses.some((key) => CLASSES[key].test(student))) && among(student)),
+      friends: guests.filter(among),
+    };
+  }, [students, guests, coursesOf, studentClasses, picked, inGroups]);
+  const pickedStudents = picked !== null && students.some((student) => isAmong(student, picked.names));
+  /** The filters about courses are on the screen. */
+  const forStudents = group !== null || (picked ? pickedStudents : tab === "students");
   const listed = useMemo(() => {
-    // They have no courses: shown while no filter about courses is on.
-    const others = !group && !studentClass && !semester && !lecture && (condition === "all" || condition === "guest") ? guests : [];
-    return [...students.filter((student) => coursesOf.get(student.id)!.length > 0 && (!studentClass || CLASSES[studentClass].test(student))), ...others].filter((student) => !picked || isAmong(student, picked.names));
-  }, [students, guests, coursesOf, group, semester, lecture, condition, studentClass, picked]);
+    if (group) return lists.students;
+    if (picked) return narrowed || studentClasses.length > 0 ? lists.students : [...lists.students, ...lists.friends];
+    return lists[tab];
+  }, [lists, group, picked, narrowed, studentClasses, tab]);
   const listedIds = useMemo(() => new Set(listed.map((student) => student.id)), [listed]);
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return q ? listed.filter((student) => `${student.name} ${student.loginId} ${student.kakaoName ?? ""}`.toLowerCase().includes(q)) : listed;
-  }, [listed, query]);
-  const narrowed = semester !== "" || lecture !== "" || condition !== "all";
+  const q = query.trim().toLowerCase();
+  const isFound = (student: Student) => `${student.name} ${student.loginId} ${student.kakaoName ?? ""}`.toLowerCase().includes(q);
+  const visible = q ? listed.filter(isFound) : listed;
+  /** Found in the other list only. */
+  const elsewhere = q && visible.length === 0 && !group && !picked ? (tab === "students" ? guests : students).filter(isFound).length : 0;
   /** Ticks these people too. Whoever is ticked already stays ticked for the same courses. */
   const tick = (people: Student[]) =>
     setSelected((current) => {
-      const tickOf = (student: Student): Tick => (student.id < 0 ? { ...ALL_COURSES, friend: student.kakaoName! } : narrowed ? { courses: coursesOf.get(student.id)!.map((course) => course.id), condition } : ALL_COURSES);
+      const tickOf = (student: Student): Tick => (student.id < 0 ? { ...ALL_COURSES, friend: student.kakaoName! } : narrowed ? { courses: coursesOf.get(student.id)!.map((course) => course.id), conditions } : ALL_COURSES);
       return new Map([...people.map((student) => [student.id, tickOf(student)] as const), ...current]);
     });
   // A ticked friend was linked to a student and is listed as that student now: the tick and a text of their own go along.
@@ -266,9 +309,9 @@ export function StudentsView({
    * review stops there.
    */
   const coursesFor = (student: Student) => {
-    const { courses, condition: then } = selected.get(student.id) ?? ALL_COURSES;
+    const { courses, conditions: then } = selected.get(student.id) ?? ALL_COURSES;
     if (courses.length === 0 && narrowed && listedIds.has(student.id)) return coursesOf.get(student.id)!;
-    return reasonCourses(student).filter((course) => courses.length === 0 || (courses.includes(course.id) && CONDITIONS[then].test(course)));
+    return reasonCourses(student).filter((course) => courses.length === 0 || (courses.includes(course.id) && meets(course, then)));
   };
   const isOutdated = (student: Student) => student.courses.length > 0 && coursesFor(student).length === 0;
   const busyReceivers = receivers.filter((student) => student.busy);
@@ -296,19 +339,22 @@ export function StudentsView({
 
   const removeReceivers = (ids: number[]) => setSelected((current) => new Map([...current].filter(([id]) => !ids.includes(id))));
   const toggle = (student: Student) => (selected.has(student.id) ? removeReceivers([student.id]) : tick([student]));
-  // "모두 선택" among everybody takes the students only: friends can be family, so they are ticked one by one or under
-  // their own filter.
-  const selectable = visible.filter((student) => picked || condition === "guest" || student.id > 0);
   const careable = receivers.filter((student) => student.id > 0 && student.veteran === null);
   const payerOfGuest = useMemo(() => new Map(guests.map((guest) => [guest.id, findPayer(guest.kakaoName!, payers)?.how ?? null])), [guests, payers]);
   const guestKind = (id: number) => {
     const how = payerOfGuest.get(id);
     return how === "sure" ? "sure" : how ? "other" : "none";
   };
-  const allSelected = selectable.length > 0 && selectable.every((student) => selected.has(student.id));
+  const allSelected = visible.length > 0 && visible.every((student) => selected.has(student.id));
   /** Whoever is not in this list, and friends ticked one by one, stay as they are either way. */
-  const selectAll = () => (allSelected ? removeReceivers(selectable.map((student) => student.id)) : tick(selectable));
+  const selectAll = () => (allSelected ? removeReceivers(visible.map((student) => student.id)) : tick(visible));
 
+  /** Photos and files that came with a saved text go when that text goes; ones attached by hand stay. */
+  const dropSavedFiles = () => {
+    if (!files.some((file) => savedFrom.get(file)?.withText)) return;
+    setFiles((current) => current.filter((file) => !savedFrom.get(file)?.withText));
+    setImageFirst(false); // was set for those
+  };
   const changeTemplate = async (text: string) => {
     if (ai.pending) return false; // the AI's text is about to take its place
     const count = Object.keys(edited).length;
@@ -323,9 +369,41 @@ export function StudentsView({
   const box = Math.min(activeBox, boxes.length - 1);
   const knownTexts = new Set(["", DEFAULT_TEXT, ...aiTexts, ...Object.values(FIRST_TEXT), ...[...templates, ...savedTexts].flatMap((item) => [item.text, ...item.text.split(MESSAGE_BREAK)])].map((text) => text.trim()));
   /** Into the box being written in; a text of several messages takes several boxes. */
-  const loadText = async (text: string) => {
-    if (!knownTexts.has(boxes[box].trim()) && !ai.pending && !(await ask({ title: boxes.length > 1 ? `${box + 1}번째 메시지를 바꿀까요?` : "문구를 바꿀까요?", body: "쓰고 있던 문구가 사라집니다. 남겨 두려면 먼저 ‘기타’에 저장해 주세요.", yes: "바꾸기" }))) return;
-    if (await changeTemplate([...boxes.slice(0, box), ...text.split(MESSAGE_BREAK), ...boxes.slice(box + 1)].join(MESSAGE_BREAK))) setWritten(null);
+  const loadText = async (text: string, saved?: SavedText) => {
+    if (loadingText) return;
+    const alone = boxes.every((other, index) => index === box || !other.trim());
+    // Only photos: they join the text that is there.
+    const photosOnly = saved !== undefined && !text.trim();
+    if (!photosOnly && !knownTexts.has(boxes[box].trim()) && !ai.pending && !(await ask({ title: boxes.length > 1 ? `${box + 1}번째 메시지를 바꿀까요?` : "문구를 바꿀까요?", body: "쓰고 있던 문구가 사라집니다. 남겨 두려면 먼저 ‘지금 문구 저장’을 눌러 주세요.", yes: "바꾸기" }))) return;
+    let added: File[] = [];
+    // All of its photos are there already: they stay as they are, in the order somebody may have put them in.
+    const here = files.filter((file) => saved && savedFrom.get(file)?.id === saved.id).map((file) => file.name).sort();
+    const complete = saved !== undefined && here.length > 0 && here.join("\n") === saved.files.map((file) => file.name).sort().join("\n");
+    if (saved && saved.files.length > 0 && !complete) {
+      setLoadingText(true);
+      setNotice(null);
+      try {
+        added = await Promise.all(saved.files.map((file) => savedFile(file, saved)));
+      } catch {
+        return setNotice({ tone: "error", text: `‘${saved.label}’에 저장한 사진·파일을 불러오지 못했습니다. 다시 눌러 주세요. 계속 안 되면 사진을 다시 붙여 저장해 주세요.` });
+      } finally {
+        setLoadingText(false);
+      }
+    }
+    if (!photosOnly) {
+      if (!(await changeTemplate([...boxes.slice(0, box), ...text.split(MESSAGE_BREAK), ...boxes.slice(box + 1)].join(MESSAGE_BREAK)))) return;
+      setWritten(null);
+    }
+    // The replaced text takes its photos along, unless there is a text in another box: they may belong to that one.
+    const stays = (file: File) => {
+      const from = savedFrom.get(file);
+      return !from || (from.id === saved?.id ? complete : !(from.withText && alone && !photosOnly));
+    };
+    setFiles((current) => inSendOrder([...current.filter(stays), ...added], (file) => isImageType(file.type)));
+    // Photos that only join others, or are gone again, do not decide about the ones that stay.
+    if (saved && saved.files.length > 0) {
+      if (!photosOnly || files.length === 0) setImageFirst(saved.imageFirst);
+    } else if (files.some((file) => !stays(file))) setImageFirst(false);
   };
   const resetText = async () => {
     if ((!known || files.length > 0 || Object.keys(edited).length > 0) && !(await ask({ title: "문구를 처음으로 되돌릴까요?", body: "쓰고 있던 문구, 따로 고친 문구, 붙인 파일이 모두 사라집니다.", yes: "되돌리기" }))) return;
@@ -339,10 +417,21 @@ export function StudentsView({
   const keepText = async () => {
     const label = newLabel?.trim();
     if (!label) return;
-    if (savedTexts.some((item) => item.label === label) && !(await ask({ title: `‘${label}’ 문구를 바꿀까요?`, body: "같은 이름으로 저장한 문구가 지금 문구로 바뀝니다.", yes: "바꾸기" }))) return;
+    const tooBig = attachmentsProblem(files);
+    if (tooBig) return setNotice({ tone: "error", text: tooBig });
+    if (savedTexts.some((item) => item.label === label) && !(await ask({ title: `‘${label}’ 문구를 바꿀까요?`, body: "같은 이름으로 저장한 문구와 사진·파일이 지금 것으로 바뀝니다.", yes: "바꾸기" }))) return;
+    const form = new FormData();
+    form.set("label", label);
+    form.set("text", template);
+    if (imageFirst) form.set("imageFirst", "on");
+    files.forEach((file) => form.append("files", file));
     run(
-      () => saveText(label, template),
-      () => setNewLabel(null),
+      () => saveText(form),
+      ({ id }) => {
+        setNewLabel(null);
+        // They are that text's own from now on: loading it again must not attach them twice.
+        if (id !== undefined) files.forEach((file) => savedFrom.set(file, { id, withText: template.trim() !== "" }));
+      },
     );
   };
   /** A text changed by hand does not follow the mark: kept, it could tell the wrong person to skip the assignments. */
@@ -360,7 +449,10 @@ export function StudentsView({
     ai.setNotice(null);
     setFills({});
     // Written for those students; one changed by hand stays.
-    if (aiTexts.includes(template) || Object.values(FIRST_TEXT).includes(template)) setTemplate(DEFAULT_TEXT);
+    if (aiTexts.includes(template) || Object.values(FIRST_TEXT).includes(template)) {
+      setTemplate(DEFAULT_TEXT);
+      dropSavedFiles();
+    }
     setSelected(new Map());
   };
   /** Shows everybody again; the ticks stay. */
@@ -368,19 +460,32 @@ export function StudentsView({
     setPicked(null);
     setToTick(new Set());
   };
-  const filtered = query !== "" || semester !== "" || lecture !== "" || condition !== "all" || studentClass !== null || picked !== null;
+  /** What the list is narrowed down by, in words. */
+  const filters = [
+    ...(forStudents
+      ? [
+          ...semesters.filter((item) => semester.includes(item.id)).map((item) => `${shortDay(item.start)} 개강반`),
+          ...lecture,
+          ...[...PROGRESS, ...EXAMS].filter((item) => conditions.includes(item.value)).map((item) => item.label),
+          ...studentClasses.map((key) => CLASSES[key].label),
+        ]
+      : []),
+    ...friendGroups.filter((item) => groupIds.includes(item.id)).map((item) => item.name),
+  ];
   const clearFilters = () => {
     setQuery("");
-    setSemester("");
-    setLecture("");
-    setCondition("all");
-    setStudentClass(null);
+    setSemesterIds([]);
+    setLectureNames([]);
+    setConditions([]);
+    setStudentClasses([]);
+    setGroupIds([]);
   };
   /** Shows only these people, all of them checked, and nobody else is. */
   const openPicked = (groupId: number | null, title: string, names: string[]) => {
     if (reason) {
       closeGroup();
       setTemplate(DEFAULT_TEXT); // the text was about those students' courses
+      dropSavedFiles();
     }
     clearFilters();
     setEdited({});
@@ -389,12 +494,8 @@ export function StudentsView({
     setPicked({ groupId, title, names: new Set(names), from: null });
     setToTick(new Set(names));
   };
-  /** The group's people are ticked in addition to whoever is ticked already. The other filters stay and narrow them down. */
-  const openFriendGroup = (next: (typeof friendGroups)[number]) => {
-    setQuery("");
-    setPicked({ groupId: next.id, title: next.name, names: new Set(next.names), from: null });
-    setToTick(new Set(next.names));
-  };
+  // From the menu it starts with everybody again. The ticks stay, and PickedOutside names them.
+  useMenuOpen("/students", closePicked);
   usePick(async (pick) => {
     const own = Object.keys(edited).length > 0 || files.length > 0 || (reason !== null && !known);
     if (own && !(await ask({ title: "받는 사람을 바꿀까요?", body: "이 화면에서 따로 고친 문구와 붙여 둔 파일은 사라집니다.", yes: "바꾸기" }))) return;
@@ -409,6 +510,7 @@ export function StudentsView({
     clearFilters();
     setPicked(null);
     setToTick(new Set());
+    setTab("students");
     setReason(next.reason);
     setSelected(new Map(students.filter((student) => ids.has(student.id) && student.kakaoName && !student.busy).map((student) => [student.id, ALL_COURSES])));
     setEdited({});
@@ -416,6 +518,7 @@ export function StudentsView({
     setWritten(null);
     ai.setNotice(null);
     setTemplate(FIRST_TEXT[next.reason]);
+    dropSavedFiles();
   };
   const draft = async (wish: Wish) => {
     if (!reason) return;
@@ -496,7 +599,7 @@ export function StudentsView({
   };
   const revert = (id: number) => setEdited((current) => Object.fromEntries(Object.entries(current).filter(([key]) => Number(key) !== id)));
 
-  const send = () => {
+  const send = (account: string | null) => {
     const form = new FormData();
     form.set("people", JSON.stringify(items.filter((item) => !item.stop).map(({ id, text }) => ({ studentId: id, text }))));
     if (imageFirst) form.set("imageFirst", "on");
@@ -513,7 +616,7 @@ export function StudentsView({
         setEdited({});
         setFills({});
         setFiles([]);
-        if (result.id) markReviewed(result.id); // looked over just now: not asked a second time
+        if (result.id) markReviewed(result.id, account); // looked over just now: not asked a second time
         router.push(`/jobs?send=${result.id}`);
       },
     );
@@ -524,6 +627,8 @@ export function StudentsView({
       : files.length === 0 && drafts.every((draft) => splitMessages(draft.text).length === 0)
         ? "문구나 파일을 넣어 주세요."
         : attachmentsProblem(files);
+  /** Somebody who gets it, or could, is a student: only then the text can be about courses and exams. */
+  const aboutStudents = receivers.length > 0 ? receivers.some((student) => student.id > 0) : forStudents;
   const previewed = drafts[Math.min(previewAt, drafts.length - 1)];
 
   return (
@@ -539,16 +644,21 @@ export function StudentsView({
           onRevert={revert}
           onRemove={removeReceivers}
           onLink={(id, kakaoName) => run(() => linkStudents([{ studentId: id, kakaoName }]))}
+          needs={{
+            photos: files.some((file) => isImageType(file.type)),
+            files: files.some((file) => !isImageType(file.type)),
+            multi: files.length > OLD_MAX_ATTACHMENTS || items.some((item) => !item.stop && (!item.kakaoName || splitMessages(item.text).length > 1)),
+          }}
           onSend={send}
           onClose={closeReview}
         />
       )}
       {history !== null && <HistorySheet name={history.kakaoName ?? history.name} studentId={history.id > 0 ? history.id : undefined} onClose={() => setHistory(null)} />}
-      <header className="mb-5 flex flex-wrap items-end gap-2">
+      <header className="mb-4 flex flex-wrap items-end gap-2">
         <div className="mr-auto">
           <h1 className="text-[26px] leading-tight font-bold">누구에게 보낼까요?</h1>
           <p className="mt-1.5 text-[15px] text-muted" suppressHydrationWarning>
-            {manager} 담당 학생 {students.length}명{guests.length > 0 && ` · 그 밖의 카톡 친구 ${guests.length}명`} · {new Date(syncedAt).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })} 기준
+            {manager} 담당 · {new Date(syncedAt).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })} 학생 정보
           </p>
         </div>
         <button type="button" className="btn bg-surface" disabled={pending} onClick={() => run(reloadStudents)}>
@@ -558,40 +668,37 @@ export function StudentsView({
       <NoticeBar notice={notice} onClose={() => setNotice(null)} />
       {listProblem && <p className="mb-4 rounded-2xl bg-danger-soft px-5 py-4 text-[15px] text-danger">{listProblem}. 그동안 자동발송은 멈춥니다.</p>}
 
-      <section className="mb-4" aria-label="오늘 챙길 학생">
-        <h2 className="mb-2.5 text-lg font-bold">오늘 챙길 학생</h2>
-        {stale && <p className="mb-2.5 text-sm text-warn">학생 정보가 오래되어 지금과 다를 수 있어요. 보내기 전에 새로고침해 주세요.</p>}
-        {groups.length === 0 ? (
-          <p className="card px-5 py-4 text-[15px] text-muted">오늘은 따로 챙길 학생이 없어요.</p>
-        ) : (
-          <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {!picked && (
+        <section className="mb-4" aria-label="오늘 챙길 학생">
+          {stale && <p className="mb-2 text-sm text-warn">학생 정보가 오래되어 지금과 다를 수 있어요. 보내기 전에 새로고침해 주세요.</p>}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <h2 className="mr-1.5 text-[15px] font-bold">오늘 챙길 학생</h2>
+            {groups.length === 0 && <p className="text-[15px] text-muted">오늘은 따로 챙길 학생이 없어요.</p>}
             {groups.map((item) => (
-              <li key={item.reason}>
-                <button
-                  type="button"
-                  className="card flex h-full w-full items-center gap-3 p-4 text-left transition hover:bg-fill aria-pressed:outline-2 aria-pressed:outline-accent disabled:opacity-60"
-                  aria-pressed={reason === item.reason}
-                  disabled={pending}
-                  onClick={() => openGroup(item)}
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-base font-bold">{item.title}</span>
-                    <span className="mt-0.5 block text-sm text-muted">{item.hint}</span>
-                  </span>
-                  <span className={`tag text-sm font-bold ${REASON_STYLE[item.reason]}`}>{item.students.length}명</span>
-                </button>
-              </li>
+              <button
+                key={item.reason}
+                type="button"
+                title={item.hint}
+                className="inline-flex min-h-11 items-center gap-2 rounded-2xl bg-surface py-1.5 pr-2 pl-4 text-left text-[15px] font-medium transition hover:bg-fill-strong aria-pressed:outline-2 aria-pressed:outline-accent disabled:opacity-60"
+                aria-pressed={reason === item.reason}
+                disabled={pending}
+                onClick={() => openGroup(item)}
+              >
+                {item.title}
+                <span className={`tag text-sm font-bold ${REASON_STYLE[item.reason]}`}>{item.students.length}명</span>
+              </button>
             ))}
-          </ul>
-        )}
-      </section>
+          </div>
+        </section>
+      )}
 
       <div className="grid items-start gap-4 lg:grid-cols-2">
-        <section className="card p-5" aria-label="학생 고르기">
+        <section className="card flex flex-col p-5 lg:sticky lg:top-4 lg:z-10 lg:max-h-[calc(100dvh-2rem)]" aria-label="받는 사람 고르기">
           {group && (
             <div className="mb-3 flex items-center gap-2">
-              <p className="mr-auto text-[17px] font-bold">
+              <p className="mr-auto min-w-0 text-[17px] font-bold">
                 {group.title} <span className="text-accent">{group.students.length}명</span>
+                {group.hint && <span className="block text-sm font-normal text-muted">{group.hint}</span>}
               </p>
               <button type="button" className="btn px-3 py-1.5 text-sm" disabled={pending} onClick={closeGroup}>
                 모든 학생 보기
@@ -600,90 +707,56 @@ export function StudentsView({
           )}
           {picked && (
             <div className="mb-3">
-              <p className="truncate text-[17px] font-bold">
-                {friendGroups.find((item) => item.id === picked.groupId)?.name ?? picked.title} <span className="text-accent">{picked.names.size}명</span>
-              </p>
+              <div className="flex items-center gap-2">
+                <p className="mr-auto min-w-0 text-[17px] font-bold break-words">
+                  {friendGroups.find((item) => item.id === picked.groupId)?.name ?? picked.title} <span className="text-accent">{picked.names.size}명</span>
+                </p>
+                <button type="button" className="btn shrink-0 px-3 py-1.5 text-sm" disabled={pending} onClick={closePicked}>
+                  모두 보기
+                </button>
+              </div>
               {toTick.size > 0 && <p className="mt-1.5 text-sm text-danger">{toTick.size}명은 카톡 친구 목록에 없어서 빠졌어요.</p>}
             </div>
           )}
-          <div className="flex gap-2">
-            <input className="input" type="search" placeholder="이름이나 아이디로 찾기" aria-label="학생 찾기" value={query} onChange={(event) => setQuery(event.target.value)} />
-            <button
-              type="button"
-              className="btn shrink-0"
-              disabled={pending || !filtered}
-              onClick={() => {
-                clearFilters();
-                closePicked();
-              }}
-            >
-              필터 초기화
-            </button>
-          </div>
-          <div className={`mt-2 grid gap-2 ${friendGroups.length > 0 && !group ? "grid-cols-3" : "grid-cols-2"}`}>
-            {friendGroups.length > 0 && !group && (
-              <select
-                className="input"
-                aria-label="그룹"
-                disabled={pending}
-                value={picked ? (picked.groupId ?? "picked") : ""}
-                onChange={(event) => {
-                  const next = friendGroups.find((item) => String(item.id) === event.target.value);
-                  if (next) openFriendGroup(next);
-                  else closePicked();
-                }}
-              >
-                <option value="">모든 그룹</option>
-                {picked && !friendGroups.some((item) => item.id === picked.groupId) && <option value={picked.groupId ?? "picked"}>{picked.title}</option>}
-                {friendGroups.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name} ({new Set(item.names).size}명)
-                  </option>
-                ))}
-              </select>
+          {!group && !picked && (
+            <div className="mb-3 grid grid-cols-2 gap-1 rounded-2xl bg-fill p-1" role="group" aria-label="목록">
+              {(
+                [
+                  ["students", `학생 ${students.length}명`],
+                  ["friends", `카톡 친구 ${guests.length}명`],
+                ] as const
+              ).map(([key, label]) => (
+                <button key={key} type="button" className="min-h-10 rounded-xl text-[15px] font-medium text-body transition aria-pressed:bg-surface aria-pressed:font-bold aria-pressed:text-foreground aria-pressed:shadow-sm" aria-pressed={tab === key} onClick={() => setTab(key)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          <input className="input shrink-0" type="search" placeholder={forStudents ? "이름이나 아이디로 찾기" : "카톡 친구 이름으로 찾기"} aria-label="받는 사람 찾기" value={query} onChange={(event) => setQuery(event.target.value)} />
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 empty:hidden" role="group" aria-label="필터">
+            {forStudents && (
+              <>
+                <FilterMenu label="개강반" options={semesters.map(({ id, name, start }) => ({ value: id, label: `${shortDay(start)} 개강반 · ${name}` }))} value={semester} onChange={chooseSemesters} />
+                <FilterMenu label="과목" options={lectures.map((name) => ({ value: name, label: name }))} value={lecture} onChange={setLectureNames} />
+                <FilterMenu label="진도" options={PROGRESS} value={conditions.filter((key) => PROGRESS.some((item) => item.value === key))} onChange={(next) => setConditions([...next, ...conditions.filter((key) => !PROGRESS.some((item) => item.value === key))])} />
+                <FilterMenu label="시험" options={EXAMS} value={conditions.filter((key) => EXAMS.some((item) => item.value === key))} onChange={(next) => setConditions([...conditions.filter((key) => !EXAMS.some((item) => item.value === key)), ...next])} />
+                <FilterMenu label="반" options={CLASS_OPTIONS.map((item) => ({ ...item, label: `${item.label} ${students.filter(CLASSES[item.value].test).length}명` }))} value={studentClasses} onChange={setStudentClasses} />
+              </>
             )}
-            <select
-              className="input"
-              aria-label="개강반"
-              value={semester}
-              onChange={(event) => {
-                setSemester(event.target.value);
-                setLecture("");
-              }}
-            >
-              <option value="">모든 개강반</option>
-              {semesters.map(({ id, name, start }) => (
-                <option key={id} value={id}>
-                  {shortDay(start)} 개강반 · {name}
-                </option>
-              ))}
-            </select>
-            <select className="input" aria-label="과목" value={lecture} onChange={(event) => setLecture(event.target.value)}>
-              <option value="">모든 과목</option>
-              {lectures.map((name) => (
-                <option key={name}>{name}</option>
-              ))}
-            </select>
-          </div>
-          <div className="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="반">
-            {(Object.keys(CLASSES) as StudentClass[]).map((key) => (
-              <button key={key} type="button" className="chip" aria-pressed={studentClass === key} onClick={() => setStudentClass(studentClass === key ? null : key)}>
-                {CLASSES[key].label} {students.filter(CLASSES[key].test).length}명
+            {friendGroups.length > 0 && !group && !picked && (
+              <FilterMenu label="그룹" options={friendGroups.map((item) => ({ value: item.id, label: `${item.name} (${new Set(item.names).size}명)` }))} value={groupIds} onChange={setGroupIds} />
+            )}
+            {filters.length > 0 && (
+              <button type="button" className="px-2 text-sm text-muted underline-offset-2 hover:underline" onClick={clearFilters}>
+                필터 초기화
               </button>
-            ))}
-          </div>
-          <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="조건">
-            {Object.entries(CONDITIONS).map(([key, { label }]) => (
-              <button key={key} type="button" className="chip" aria-pressed={condition === key} onClick={() => setCondition(key as Condition)}>
-                {label}
-              </button>
-            ))}
+            )}
           </div>
 
-          {unlinked > 0 && !picked && (
-            <div className="mt-4 rounded-2xl bg-warn-soft px-4 py-3.5 text-[15px] text-warn">
-              <p className="font-medium">{unlinked}명은 카톡 이름이 아직 없어요</p>
-              <p className="mt-0.5 text-sm">그대로 골라도 돼요. 카톡에서 학생 이름으로 찾아 보내요. 연결해 두면 더 확실해요.</p>
+          {unlinked > 0 && !picked && forStudents && (
+            <details className="mt-3 rounded-2xl bg-warn-soft px-4 py-2.5 text-[15px] text-warn">
+              <summary className="cursor-pointer font-medium">{unlinked}명은 카톡 이름이 아직 없어요{matches.length > 0 && ` · ${matches.length}명은 찾았어요`}</summary>
+              <p className="mt-1 text-sm">그대로 골라도 돼요. 카톡에서 학생 이름으로 찾아 보내요. 연결해 두면 더 확실해요.</p>
               {matches.length > 0 ? (
                 <>
                   {[true, false].map((sure) => {
@@ -696,35 +769,30 @@ export function StudentsView({
                       )
                     );
                   })}
-                  <button
-                    type="button"
-                    className="btn mt-2.5 bg-surface"
-                    disabled={pending}
-                    onClick={() => run(() => linkStudents(matches.map(({ id, kakaoName }) => ({ studentId: id, kakaoName }))))}
-                  >
+                  <button type="button" className="btn my-2 bg-surface" disabled={pending} onClick={() => run(() => linkStudents(matches.map(({ id, kakaoName }) => ({ studentId: id, kakaoName }))))}>
                     {matches.length}명 연결하기
                   </button>
                 </>
               ) : friendNames.length === 0 ? (
-                <Link href="/friends/import" className="btn mt-2.5 bg-surface">
+                <Link href="/friends/import" className="btn my-2 bg-surface">
                   카톡 친구 불러오기
                 </Link>
               ) : (
                 <p className="mt-1 text-sm">학생 옆의 ‘카톡 이름 넣기’를 눌러 주세요.</p>
               )}
-            </div>
+            </details>
           )}
 
-          <div className="mt-4 flex min-h-11 items-center gap-3 px-2">
+          <div className="mt-2 flex min-h-11 items-center gap-3 px-2">
           <label className="flex cursor-pointer items-center gap-3 text-[15px] font-medium">
             <input
               type="checkbox"
               className="check"
-              disabled={selectable.length === 0}
+              disabled={visible.length === 0}
               checked={allSelected}
               onChange={selectAll}
             />
-            {condition === "all" && guests.length > 0 && !group && !picked ? "학생 모두 선택" : "모두 선택"}
+            모두 선택
           </label>
             {receivers.length > 0 && (
               <button type="button" className="ml-auto text-sm text-muted underline-offset-2 hover:underline" onClick={() => setSelected(new Map())}>
@@ -756,7 +824,7 @@ export function StudentsView({
               </button>
             </div>
           )}
-          <ul className="max-h-[calc(100vh-22rem)] min-h-96 overflow-y-auto">
+          <ul className="max-h-[70dvh] min-h-80 flex-1 overflow-y-auto lg:max-h-none">
             {visible.some((student) => student.id > 0) && (
               <li className={`${COLUMNS} sticky top-0 z-10 border-b border-border bg-surface py-2 pr-2 pl-10 text-xs font-medium text-muted`} aria-hidden>
                 <span>과목</span>
@@ -771,28 +839,28 @@ export function StudentsView({
               const boxId = `student-${student.id}`;
               const isOpen = opened === student.id;
               return (
-                <li key={student.id} className={`border-b border-border px-2 py-3 last:border-0 ${checked ? "bg-accent-soft" : "hover:bg-fill"}`}>
+                <li key={student.id} className={`border-b border-border px-2 py-3 [contain-intrinsic-size:auto_3.25rem] [content-visibility:auto] last:border-0 ${checked ? "bg-accent-soft" : "hover:bg-fill"}`}>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
-                      <input id={boxId} type="checkbox" className="check" checked={checked} onChange={() => toggle(student)} />
-                      <span className="min-w-0 truncate text-base font-bold">{student.id > 0 ? student.name : student.kakaoName}</span>
-                      {courses.length > 0 && (
-                        <span className="shrink-0 text-sm text-body">
-                          {[...new Set(courses.map((course) => course.semester.start))].sort().map(shortDay).join("·")} 개강반 · <strong>{student.courses.length}과목</strong>
-                        </span>
-                      )}
+                    <label className="flex max-w-full min-w-0 cursor-pointer items-center gap-3">
+                      <input id={boxId} type="checkbox" className="check" aria-label={student.id > 0 ? student.name : (student.kakaoName ?? student.name)} checked={checked} onChange={() => toggle(student)} />
+                      <span className="min-w-0 text-base font-bold break-words">{student.id > 0 ? student.name : student.kakaoName}</span>
                     </label>
+                    {courses.length > 0 && (
+                      <label htmlFor={boxId} className="cursor-pointer text-sm text-body">
+                        {[...new Set(courses.map((course) => course.semester.start))].sort().map(shortDay).join("·")} 개강반 · <strong>{student.courses.length}과목</strong>
+                      </label>
+                    )}
                     {student.busy && <span className="tag bg-fill-strong text-body">{student.busy}</span>}
                     {student.veteran && <span className="tag bg-warn-soft text-warn">보훈특별반</span>}
                     {student.veteran === null && student.allCare && <span className="tag bg-accent-soft text-accent">올케어반</span>}
                     {student.autoOff && <span className="tag bg-fill-strong text-body">자동발송 끔</span>}
-                    {student.id < 0 && <span className="tag bg-fill-strong text-body">{{ sure: "SD 결제 학생", none: "SD 회원 아님", other: "확인 필요" }[guestKind(student.id)]}</span>}
+                    {student.id < 0 && guestKind(student.id) !== "none" && <span className="tag bg-fill-strong text-body">{guestKind(student.id) === "sure" ? "SD 결제 학생" : "SD에 비슷한 이름"}</span>}
                     {!student.kakaoName && (
                       <button type="button" className="tag bg-warn-soft text-warn" onClick={() => setEditing({ id: student.id, name: student.name })}>
                         카톡 이름 넣기
                       </button>
                     )}
-                    <button type="button" className="shrink-0 text-xs text-muted underline-offset-2 hover:underline" aria-expanded={isOpen} aria-label={`${student.name} 자세히`} onClick={() => setOpened(isOpen ? null : student.id)}>
+                    <button type="button" className="ml-auto shrink-0 py-1 text-sm text-muted underline-offset-2 hover:underline" aria-expanded={isOpen} aria-label={`${student.name} 자세히`} onClick={() => setOpened(isOpen ? null : student.id)}>
                       {isOpen ? "접기" : "자세히"}
                     </button>
                   </div>
@@ -897,7 +965,36 @@ export function StudentsView({
                 </li>
               );
             })}
-            {visible.length === 0 && <li className="py-14 text-center text-[15px] text-muted">{condition === "guest" && guests.length === 0 ? "SD 회원이 아닌 카톡 친구가 아직 없어요. ‘카톡 친구’에서 불러오거나 추가하면 여기에 보여요." : "조건에 맞는 사람이 없어요."}</li>}
+            {visible.length === 0 && (
+              <li className="space-y-3 px-4 py-12 text-center text-[15px] text-muted">
+                {(q ? lists[tab].length : tab === "friends" ? guests.length : students.length) === 0 && filters.length === 0 && !group && !picked ? (
+                  <p>{tab === "friends" ? "학생이 아닌 카톡 친구가 아직 없어요. ‘카톡 친구’ 화면에서 추가하면 여기에 보여요." : "담당 학생이 없어요."}</p>
+                ) : (
+                  <p>
+                    {[q && `‘${query.trim()}’ 검색`, ...filters.map((name) => `‘${name}’`)].filter(Boolean).join(", ") || "이 목록"}에 맞는 {forStudents ? "학생" : "사람"}이 없어요.
+                  </p>
+                )}
+                <div className="flex flex-wrap justify-center gap-2">
+                  {elsewhere > 0 && (
+                    <button type="button" className="btn btn-primary" onClick={() => setTab(tab === "students" ? "friends" : "students")}>
+                      {tab === "students" ? "카톡 친구" : "학생"} 목록에서 {elsewhere}명 보기
+                    </button>
+                  )}
+                  {(q || filters.length > 0 || picked) && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        clearFilters();
+                        closePicked();
+                      }}
+                    >
+                      모두 보기
+                    </button>
+                  )}
+                </div>
+              </li>
+            )}
           </ul>
           <datalist id="kakao-friends">
             {[...new Set(friendNames)].map((name) => (
@@ -906,58 +1003,61 @@ export function StudentsView({
           </datalist>
         </section>
 
-        <section className="card p-5 lg:sticky lg:top-6" aria-label="카톡 쓰기">
+        <section className="card p-5 pb-0" aria-label="카톡 쓰기">
           <div className="mb-2 flex items-center">
             <p className="mr-auto text-[15px] font-bold">문구 불러오기</p>
             <button type="button" className="btn px-3 py-1.5 text-sm" disabled={pending || (template === (reason ? FIRST_TEXT[reason] : DEFAULT_TEXT) && files.length === 0 && Object.keys(edited).length === 0)} onClick={resetText}>
               문구 초기화
             </button>
           </div>
-          <div className="mb-2 flex flex-wrap gap-1.5">
-            {templates.map((item) => (
-              <button key={item.label} type="button" className="chip" onClick={() => loadText(item.text)}>
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <div className="mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="기타 문구">
-            <span className="mr-1 text-sm text-muted">기타</span>
+          {aboutStudents && (
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {templates.map((item) => (
+                <button key={item.label} type="button" className="chip" onClick={() => loadText(item.text)}>
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="내 문구">
+            <span className="mr-1 text-sm text-muted">내 문구</span>
             {savedTexts.map((item) => (
               <span key={item.id} className="inline-flex items-center rounded-full bg-fill">
-                <button type="button" className="chip pr-2" onClick={() => loadText(item.text)}>
+                <button type="button" className="chip pr-2" disabled={pending} onClick={() => loadText(item.text, item)}>
                   {item.label}
-                  {splitMessages(item.text).length > 1 && ` (${splitMessages(item.text).length}개)`}
+                  {partsOf(item) && <span className="ml-1 text-sm text-muted">{partsOf(item)}</span>}
                 </button>
                 <button
                   type="button"
                   className="px-2.5 py-1.5 text-sm text-muted hover:text-danger"
-                  aria-label={`${item.label} 문구 지우기`}
+                  aria-label={`${item.label} 문구 삭제`}
                   disabled={pending}
-                  onClick={async () => (await ask({ title: `‘${item.label}’ 문구를 지울까요?`, yes: "지우기" })) && run(() => deleteText(item.id))}
+                  onClick={async () => (await ask({ title: `‘${item.label}’ 문구를 삭제할까요?`, yes: "삭제" })) && run(() => deleteText(item.id))}
                 >
                   ×
                 </button>
               </span>
             ))}
             {newLabel === null ? (
-              <button type="button" className="chip" disabled={pending || !template.trim()} onClick={() => setNewLabel("")}>
-                + 지금 문구 저장
+              <button type="button" className="chip" disabled={pending || (!template.trim() && files.length === 0)} onClick={() => setNewLabel("")}>
+                + 지금 문구{files.length > 0 && "·사진"} 저장
               </button>
             ) : (
               <form
-                className="flex w-full gap-2"
+                className="flex w-full flex-wrap gap-2"
                 onSubmit={(event) => {
                   event.preventDefault();
                   keepText();
                 }}
               >
-                <input className="input" aria-label="문구 이름" placeholder="문구 이름 (예: 상담 안내)" maxLength={20} autoFocus value={newLabel} onChange={(event) => setNewLabel(event.target.value)} onKeyDown={(event) => event.key === "Escape" && setNewLabel(null)} />
+                <input className="input min-w-0 flex-1" aria-label="문구 이름" placeholder="문구 이름 (예: 상담 안내)" maxLength={20} autoFocus value={newLabel} onChange={(event) => setNewLabel(event.target.value)} onKeyDown={(event) => event.key === "Escape" && setNewLabel(null)} />
                 <button type="submit" className="btn btn-primary shrink-0" disabled={pending || !newLabel.trim()}>
                   저장
                 </button>
                 <button type="button" className="btn shrink-0" onClick={() => setNewLabel(null)}>
                   취소
                 </button>
+                {files.length > 0 && <p className="w-full text-sm text-muted">붙여 둔 사진·파일 {files.length}개도 함께 저장해요.</p>}
               </form>
             )}
           </div>
@@ -994,7 +1094,7 @@ export function StudentsView({
               </p>
             </div>
           )}
-          <MessagesField value={template} onChange={changeTemplate} active={box} onActive={setActiveBox} readOnly={ai.pending} />
+          <MessagesField value={template} onChange={changeTemplate} active={box} onActive={setActiveBox} readOnly={ai.pending || loadingText} tokens={aboutStudents ? TOKENS : FRIEND_TOKENS} careOnly={aboutStudents} />
           {openTokens.size > 0 && (
             <div className="mt-3 rounded-2xl bg-warn-soft p-3.5">
               <p className="text-[15px] font-bold text-warn">자동으로 못 채운 칸이 있어요</p>
@@ -1019,7 +1119,7 @@ export function StudentsView({
             {files.length > 0 && (
               <label className="mt-3 flex items-center gap-3 text-[15px]">
                 <input type="checkbox" className="check" checked={imageFirst} onChange={(event) => setImageFirst(event.target.checked)} />
-                문구보다 먼저 보내기
+                사진·파일을 문구보다 먼저 보내기
               </label>
             )}
           </div>
@@ -1057,10 +1157,13 @@ export function StudentsView({
             )}
           </div>
 
-          <button type="button" className="btn btn-primary btn-big mt-4" disabled={pending || problem !== null} onClick={openReview}>
-            {drafts.length > 0 ? `${drafts.length}명에게 보낼 내용 검토하기` : "보낼 내용 검토하기"}
-          </button>
-          <p className="mt-2.5 text-center text-sm text-muted">{problem ?? "아직 보내지 않아요. 한 명씩 살펴보고 고친 뒤에 보내요."}</p>
+          {/* Always in sight, however long the text is. */}
+          <div className="sticky bottom-0 z-[5] -mx-5 mt-4 rounded-b-3xl border-t border-border bg-surface px-5 pt-3 pb-4">
+            <button type="button" className="btn btn-primary btn-big" disabled={pending || problem !== null} onClick={openReview}>
+              {drafts.length > 0 ? `${drafts.length}명에게 보낼 내용 검토하기` : "보낼 내용 검토하기"}
+            </button>
+            <p className="mt-2 text-center text-sm text-muted">{problem ?? "아직 보내지 않아요. 한 명씩 살펴보고 고친 뒤에 보내요."}</p>
+          </div>
         </section>
       </div>
     </div>

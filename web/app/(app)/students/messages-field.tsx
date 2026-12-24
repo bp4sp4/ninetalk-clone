@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef } from "react";
-import { CARE_END, CARE_START, TOKENS } from "@/lib/auto/rules";
+import { CARE_END, CARE_START } from "@/lib/auto/rules";
 import { MAX_MESSAGE, MAX_MESSAGES, MESSAGE_BREAK } from "@/lib/message";
 
 /** The messages everybody gets, one box each, in the order they go out. `value` holds them all (lib/message.ts). */
@@ -11,6 +11,8 @@ export function MessagesField({
   active,
   onActive,
   readOnly,
+  tokens,
+  careOnly,
 }: {
   value: string;
   /** False when the change was declined. */
@@ -19,6 +21,10 @@ export function MessagesField({
   active: number;
   onActive: (index: number) => void;
   readOnly: boolean;
+  /** The {표시} offered under the text. */
+  tokens: readonly string[];
+  /** Offers the part that only 올케어반 gets. */
+  careOnly: boolean;
 }) {
   const parts = value.split(MESSAGE_BREAK);
   const boxes = useRef<(HTMLTextAreaElement | null)[]>([]);
@@ -69,8 +75,8 @@ export function MessagesField({
                   <button type="button" className="btn min-h-8 px-2.5 py-1 text-sm" aria-label={`${index + 1}번째 메시지를 아래로`} disabled={readOnly || index === parts.length - 1} onClick={() => move(index, index + 1)}>
                     ▼
                   </button>
-                  <button type="button" className="btn min-h-8 px-2.5 py-1 text-sm" aria-label={`${index + 1}번째 메시지 지우기`} disabled={readOnly} onClick={() => remove(index)}>
-                    지우기
+                  <button type="button" className="btn min-h-8 px-2.5 py-1 text-sm" aria-label={`${index + 1}번째 메시지 삭제`} disabled={readOnly} onClick={() => remove(index)}>
+                    삭제
                   </button>
                 </>
               )}
@@ -95,14 +101,16 @@ export function MessagesField({
       </button>
       <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
         <span className="text-muted">자동으로 채우기</span>
-        {TOKENS.map((token) => (
+        {tokens.map((token) => (
           <button key={token} type="button" className="font-medium text-accent underline-offset-2 hover:underline" disabled={readOnly} onClick={() => insert(token)}>
             {token.slice(1, -1)}
           </button>
         ))}
-        <button type="button" className="font-medium text-accent underline-offset-2 hover:underline" disabled={readOnly} onClick={() => insert(`${CARE_START}\n\n${CARE_END}`)}>
-          올케어반만 받는 부분
-        </button>
+        {careOnly && (
+          <button type="button" className="font-medium text-accent underline-offset-2 hover:underline" disabled={readOnly} onClick={() => insert(`${CARE_START}\n\n${CARE_END}`)}>
+            올케어반만 받는 부분
+          </button>
+        )}
       </div>
     </div>
   );

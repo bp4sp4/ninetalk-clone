@@ -5,11 +5,13 @@ import { isImageType } from "./attachments";
 import { ask, endAsked, isPaused } from "./auto/control";
 import { addFound, dismissDoubtful, getFriendWatch, setWatchGroup, setWatchOn } from "./auto/friends";
 import { requireUser } from "./auth";
-import { db, transaction } from "./db";
-import { joinGroup, leaveGroup, registerFriends } from "./friends-store";
+import { db, setSetting, transaction } from "./db";
+import { joinGroup, leaveGroup, mergeFriend, registerFriends, renameFriend } from "./friends-store";
 import { AUTO_TITLE, certainlyNot } from "./daemon";
-import { addJobFiles, closeLostJob, copyStoredFiles, filesOf, insertJob, keepLastResults, loadSendPayload, saveSendResults, storeFiles, type SendPayload, type StoredFile } from "./jobs";
+import { addJobFiles, closeLostJob, copyStoredFiles, filesOf, insertJob, keepLastResults, loadSendPayload, removeStoredFiles, saveSendResults, storeFiles, type SendPayload, type StoredFile } from "./jobs";
+import { localMode } from "./local-mode";
 import { MESSAGE_BREAK, messagesProblem, NAME_TOKEN, renderMessage, splitMessages } from "./message";
+import { isStudent, tieStudents } from "./student-links";
 import { doubtsNow } from "./students";
 import { SPEED_PRESETS, customSettingError, isSpeedPreset, type SendMode, type SpeedSetting } from "./send-speed";
 import { getJobs, type JobSummary, type SenderType } from "./data";
@@ -68,7 +70,7 @@ export async function updateFriend(id: number, fields: { name?: string; senderTy
   if (fields.name !== undefined) {
     const name = fields.name.trim();
     if (!name || name.length > MAX_NAME_LENGTH) return { ok: false, error: "이름은 1~50자로 입력하세요." };
-    db.prepare("UPDATE friends SET name = ? WHERE id = ?").run(name, id);
+    transaction(() => renameFriend(id, name));
   }
   if (fields.senderType !== undefined) {
     if (!isSenderType(fields.senderType)) return { ok: false, error: "말투 값이 올바르지 않습니다." };
@@ -114,7 +116,7 @@ export async function setFriendWatch(on: boolean, groupId: number | null): Promi
   return { ok: true };
 }
 
-/** "지금 확인": the watcher reads the friends right away (go), or stops reading them. */
+/** "지금 찾기": the watcher reads the friends right away (go), or stops reading them. */
 export async function checkNewFriends(go: boolean): Promise<ActionResult> {
   await requireUser();
   if (go && !getFriendWatch().on) return { ok: false, error: "먼저 ‘자동으로 찾아 넣기’를 켜 주세요." };
@@ -294,26 +296,46 @@ export async function removeFromGroup(groupId: number, friendIds: number[]): Pro
 
 // ---------- saved texts ----------
 
-/** Keeps a text under a name; one with that name is replaced. */
-export async function saveText(label: string, text: string): Promise<ActionResult> {
+const filesOfText = (textId: number) => db.prepare("SELECT path FROM saved_text_files WHERE text_id = ?").all(textId) as { path: string }[];
+
+/** Keeps a text and its photos and files under a name; what had that name is replaced. Form: label, text, imageFirst, files. */
+export async function saveText(form: FormData): Promise<ActionResult> {
   const user = await requireUser();
-  const name = String(label).trim();
+  const name = String(form.get("label") ?? "").trim();
   // May be several messages: they are kept as one text (lib/message.ts).
-  const messages = splitMessages(String(text));
+  const messages = splitMessages(String(form.get("text") ?? ""));
   const body = messages.join(MESSAGE_BREAK);
+  const { files, problem: badFiles } = filesOf(form);
   if (!name || name.length > 20) return { ok: false, error: "문구 이름은 1~20자로 적어 주세요." };
-  const problem = messages.length === 0 ? "저장할 문구를 적어 주세요." : messagesProblem(messages);
-  if (problem) return { ok: false, error: problem };
+  const problem = messages.length > 0 ? messagesProblem(messages) : files.length === 0 ? "저장할 문구나 사진을 넣어 주세요." : null;
+  if (problem ?? badFiles) return { ok: false, error: (problem ?? badFiles)! };
   const { n } = db.prepare("SELECT count(*) AS n FROM saved_texts WHERE user_id = ? AND label != ?").get(user.id, name) as { n: number };
   if (n >= 50) return { ok: false, error: "문구는 50개까지 저장할 수 있습니다. 안 쓰는 문구를 지워 주세요." };
-  db.prepare("INSERT INTO saved_texts (user_id, label, text) VALUES (?, ?, ?) ON CONFLICT (user_id, label) DO UPDATE SET text = excluded.text").run(user.id, name, body);
+  const stored = await storeFiles(`text-${Date.now()}`, files);
+  const { id, old } = transaction(() => {
+    const { id } = db
+      .prepare(
+        `INSERT INTO saved_texts (user_id, label, text, image_first) VALUES (?, ?, ?, ?)
+         ON CONFLICT (user_id, label) DO UPDATE SET text = excluded.text, image_first = excluded.image_first RETURNING id`,
+      )
+      .get(user.id, name, body, form.get("imageFirst") === "on" ? 1 : 0) as { id: number };
+    const before = filesOfText(id);
+    db.prepare("DELETE FROM saved_text_files WHERE text_id = ?").run(id);
+    const insert = db.prepare("INSERT INTO saved_text_files (text_id, file_name, mime, size, path) VALUES (?, ?, ?, ?, ?)");
+    for (const file of stored) insert.run(id, file.file_name, file.mime, file.size, file.path);
+    return { id, old: before };
+  });
+  await removeStoredFiles(old);
   refresh();
-  return { ok: true, message: `‘${name}’ 문구를 저장했습니다.` };
+  return { ok: true, id, message: `‘${name}’ 문구를 저장했습니다.${stored.length > 0 ? ` 사진·파일 ${stored.length}개도 함께 저장했습니다.` : ""}` };
 }
 
 export async function deleteText(id: number): Promise<ActionResult> {
   const user = await requireUser();
-  db.prepare("DELETE FROM saved_texts WHERE id = ? AND user_id = ?").run(id, user.id);
+  if (!db.prepare("SELECT 1 FROM saved_texts WHERE id = ? AND user_id = ?").get(id, user.id)) return { ok: true };
+  const files = filesOfText(id);
+  db.prepare("DELETE FROM saved_texts WHERE id = ?").run(id); // its rows in saved_text_files go with it
+  await removeStoredFiles(files);
   refresh();
   return { ok: true };
 }
@@ -345,7 +367,7 @@ export type SentTo = {
   byName: boolean;
   status: "pending" | "sent" | "failed";
   error: string | null;
-  /** The same message went out to them in another request, or may have. */
+  /** The same message went out to them in another request or under another name, or may have. */
   again: boolean;
 };
 
@@ -374,10 +396,16 @@ function peopleOf(userId: number, jobId: number): SentTo[] {
     (row) => !certainlyNot(row),
   );
   const files = filesKey(jobId);
-  return rows.map(({ id, name, nameThen, friendId, studentId, text, status, error, byName }) => ({
-    id, name, nameThen, friendId, studentId, text, status, error, byName: byName === 1,
-    again: elsewhere.has(messageKey(name, text, files)) || elsewhere.has(messageKey(nameThen, text, files)),
-  }));
+  // One person can be in a request twice, under an old name and the right one: what got there counts for both.
+  const got = new Set(rows.filter((row) => !certainlyNot(row)).flatMap((row) => [row.name, row.nameThen]));
+  return rows.map((row) => {
+    const { id, name, nameThen, friendId, studentId, text, status, error, byName } = row;
+    const twice = certainlyNot(row) && (got.has(name) || got.has(nameThen));
+    return {
+      id, name, nameThen, friendId, studentId, text, status, error, byName: byName === 1,
+      again: twice || elsewhere.has(messageKey(name, text, files)) || elsewhere.has(messageKey(nameThen, text, files)),
+    };
+  });
 }
 
 /** What tells two messages to one person apart. Without a text it is the photos and files. */
@@ -393,6 +421,55 @@ function sameAs(userId: number, where: string, values: number[], keep: (row: { s
   return new Set(rows.filter(keep).map((row) => messageKey(row.name, row.text, row.files ?? "")));
 }
 
+/** Is there another friend of this name already? Asked before two become one. */
+export async function isOtherFriend(recipientId: number, name: string): Promise<boolean> {
+  const user = await requireUser();
+  const person = recipientOf(user.id, recipientId);
+  if (!person || person.name === name.trim()) return false;
+  const friend = friendToRename(user.id, person);
+  return friend !== null && db.prepare("SELECT 1 FROM friends WHERE user_id = ? AND name = ? AND id != ?").get(user.id, name.trim(), friend) !== undefined;
+}
+
+/** The friend the message is for now. Not one who happens to have the bare name a student was looked up by: that may be somebody else. */
+function friendToRename(userId: number, { byName, name, friendId }: SentTo): number | null {
+  if (byName) return null;
+  return (db.prepare("SELECT id FROM friends WHERE user_id = ? AND name = ? ORDER BY id = ? DESC, id LIMIT 1").get(userId, name, friendId) as { id: number } | undefined)?.id ?? null;
+}
+
+function recipientOf(userId: number, recipientId: number): SentTo | undefined {
+  const row = db.prepare("SELECT r.job_id FROM send_job_recipients r JOIN send_jobs j ON j.id = r.job_id WHERE r.id = ? AND j.user_id = ?").get(Number(recipientId), userId) as { job_id: number } | undefined;
+  return row && peopleOf(userId, row.job_id).find((person) => person.id === Number(recipientId));
+}
+
+/** What somebody who did not get a message is really called in KakaoTalk. From then on everything goes to that name. */
+export async function correctName(recipientId: number, kakaoName: string, /** The user said that a friend of this name is the same person. */ same: boolean): Promise<ActionResult> {
+  const user = await requireUser();
+  const name = String(kakaoName).trim();
+  if (!name || name.length > MAX_NAME_LENGTH) return { ok: false, error: "이름은 1~50자로 입력하세요." };
+  const person = recipientOf(user.id, recipientId);
+  if (!person) return { ok: false, error: "받는 사람을 찾을 수 없습니다. 다시 열어 주세요." };
+  if (person.name === name && !person.byName) return { ok: false, error: "지금 이름과 같습니다. 카카오톡에 보이는 이름과 한 글자씩 비교해 주세요." };
+  const { studentId } = person;
+  if (studentId !== null && !isStudent(studentId)) return { ok: false, error: "학생 정보가 바뀌었습니다. 새로 불러온 뒤 다시 해 주세요." };
+  const id = friendToRename(user.id, person);
+  const others = id === null ? [] : (db.prepare("SELECT id FROM friends WHERE user_id = ? AND name = ? AND id != ?").all(user.id, name, id) as { id: number }[]);
+  if (others.length > 0 && same !== true) return { ok: false, error: "그사이 같은 이름의 카톡 친구가 생겼습니다. 다시 눌러 주세요." };
+  const refused = transaction(() => {
+    // The student first: it is refused when the name is another student's, and then nothing is changed.
+    const taken = studentId === null ? [] : tieStudents([{ studentId, kakaoName: name }]);
+    if (taken.length > 0) return taken[0];
+    if (id !== null) {
+      renameFriend(id, name, true); // asked before, when another name is in it (name-fix.tsx)
+      for (const other of others) mergeFriend(id, other.id);
+    } else registerFriends(user.id, [name], "Honorific");
+    const friend = db.prepare("SELECT min(id) AS id FROM friends WHERE user_id = ? AND name = ?").get(user.id, name) as { id: number };
+    db.prepare("UPDATE send_job_recipients SET friend_id = ? WHERE id = ?").run(friend.id, person.id);
+    return null;
+  });
+  refresh();
+  return refused ? { ok: false, error: refused } : { ok: true };
+}
+
 /** A new request with the same texts and files, to everybody or only to those who certainly did not get it. It is sent from 발송 내역 after a confirm. */
 export async function resendJob(jobId: number, who: "all" | "missed"): Promise<ActionResult> {
   const user = await requireUser();
@@ -402,7 +479,7 @@ export async function resendJob(jobId: number, who: "all" | "missed"): Promise<A
   if (!job) return { ok: false, error: "발송 요청을 찾을 수 없습니다." };
   if (job.status === "queued" || job.status === "sending") return { ok: false, error: "아직 끝나지 않은 발송입니다." };
   // The automatic notices keep their own record of who got what and would send it to the same people again.
-  if (job.title.startsWith(AUTO_TITLE)) return { ok: false, error: "자동발송으로 나간 카톡입니다. 두 번 가지 않게 ‘자동발송’ 화면에서 다시 보내거나, ‘다른 문구로’ 보내 주세요." };
+  if (job.title.startsWith(AUTO_TITLE)) return { ok: false, error: "자동발송으로 나간 카톡입니다. 두 번 가지 않게 ‘자동발송’ 화면에서 다시 보내거나, ‘문구 새로 쓰기’로 보내 주세요." };
   const people = peopleOf(user.id, jobId).filter((person) => who === "all" || (certainlyNot(person) && !person.again));
   const recipients = people.filter((person, index) => people.findIndex((other) => other.name === person.name) === index);
   if (recipients.length === 0) return { ok: false, error: "다시 보낼 사람이 없습니다." };
@@ -413,7 +490,7 @@ export async function resendJob(jobId: number, who: "all" | "missed"): Promise<A
   }
   // A student's text says the student's own name, whatever the friend is called.
   const renamed = recipients.filter((person) => person.studentId === null && person.name !== person.nameThen && person.text.includes(callName(person.nameThen)) && callName(person.nameThen) !== callName(person.name));
-  if (renamed.length > 0) return { ok: false, error: `그사이 이름을 고친 사람이 ${renamed.length}명 있어(${renamed[0].name}) 문구에 옛 이름이 남습니다. ‘다른 문구로’ 보내 주세요.` };
+  if (renamed.length > 0) return { ok: false, error: `그사이 이름을 고친 사람이 ${renamed.length}명 있어(${renamed[0].name}) 문구에 옛 이름이 남습니다. ‘문구 새로 쓰기’로 보내 주세요.` };
   // Pressed twice, or an earlier one was made and not sent yet: the same text would go out twice.
   const queued = sameAs(user.id, "j.status IN ('queued', 'sending') AND r.status = 'pending'", []);
   const sentFiles = filesKey(jobId);
@@ -424,7 +501,7 @@ export async function resendJob(jobId: number, who: "all" | "missed"): Promise<A
   try {
     files = await copyStoredFiles(`again-${Date.now()}`, db.prepare("SELECT file_name, mime, size, path FROM send_job_files WHERE job_id = ? ORDER BY id").all(jobId) as StoredFile[]);
   } catch {
-    return { ok: false, error: "그때 보낸 사진·파일을 찾을 수 없습니다. ‘다른 문구로’를 눌러 새로 붙여 주세요." };
+    return { ok: false, error: "그때 보낸 사진·파일을 찾을 수 없습니다. ‘문구 새로 쓰기’를 눌러 새로 붙여 주세요." };
   }
   const normal = SPEED_PRESETS.normal;
   const id = transaction(() => {
@@ -511,7 +588,7 @@ export async function createSendJob(formData: FormData): Promise<ActionResult> {
   // Registered twice under one name it is still one chat: it must not get the message twice.
   const recipients = rows.filter((row, index) => row.name !== rows[index - 1]?.name);
 
-  const firstLine = (honorific.split(/\r?\n/)[0] || (files.some((file) => !isImageType(file.type)) ? "파일 메시지" : "이미지 메시지")).replaceAll(NAME_TOKEN, "○○").slice(0, 40);
+  const firstLine = (honorific.split(/\r?\n/)[0] || (files.some((file) => !isImageType(file.type)) ? "파일 메시지" : "사진 메시지")).replaceAll(NAME_TOKEN, "○○").slice(0, 40);
 
   // Files first: a job must never exist without the files it was made with.
   const stored = await storeFiles(`hand-${Date.now()}`, files);
@@ -582,4 +659,11 @@ export async function cancelJob(id: number): Promise<ActionResult> {
     .run(id, user.id);
   refresh();
   return result.changes ? { ok: true, message: "발송 요청을 취소했습니다." } : { ok: false, error: "대기 중인 요청만 취소할 수 있습니다." };
+}
+
+/** 「바뀐 점」 was read: it is not shown again for this version. */
+export async function markVersionSeen(): Promise<void> {
+  await requireUser();
+  const current = process.env.NINETALK_APP_VERSION;
+  if (localMode() && current) setSetting("seen_version", current);
 }

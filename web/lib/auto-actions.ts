@@ -5,7 +5,7 @@ import { requireUser } from "./auth";
 import type { ActionResult } from "./actions";
 import { blankLeft, careBroken, isRuleKind, RULE_INFO, tokensFor, unknownTokens, type AdminPeriod, type RuleKind } from "./auto/rules";
 import { atTime, isSendTime, localDate } from "./auto/schedule";
-import { audienceOf, forgetEmptyRuns, getRule, getRun, getRules, leftSomeoneOut, MAX_TEXT, SKIP_LABELS, skippedNote } from "./auto/store";
+import { audienceOf, forgetEmptyRuns, getRule, getRun, getRules, leftSomeoneOut, MAX_TEXT, SKIP_LABELS, skippedNote, type Rule } from "./auto/store";
 import { db, getSetting, setSetting, transaction } from "./db";
 import { attachmentsProblem } from "./attachments";
 import { filesOf, storeFiles } from "./jobs";
@@ -119,18 +119,25 @@ export async function saveRule(form: FormData): Promise<ActionResult> {
 
 const TURNED_OFF = "자동발송을 꺼서 보내지 않았습니다.";
 
+function enableProblem(rule: Rule): string | null {
+  if (!currentSnapshot()) return "담당 학생을 아직 불러오지 못했습니다. 학생 카톡 화면을 먼저 확인해 주세요.";
+  if (!rule.saved) return "문구를 확인하고 저장한 뒤 켜 주세요.";
+  if (rule.kind === "admin" && rule.periods.length === 0) return "보낼 날짜와 신청 기간을 먼저 넣어 주세요.";
+  if (needsPhone(rule.text)) return NO_PHONE;
+  return orderProblem(rule.kind, rule.time);
+}
+/** Why the notice cannot be turned on, or null: said before it is asked whether to. */
+export async function whyNotOn(kind: RuleKind): Promise<string | null> {
+  await requireUser();
+  return isRuleKind(kind) ? enableProblem(getRule(kind)) : "알 수 없는 규칙입니다.";
+}
+
 export async function setRuleEnabled(kind: string, enabled: boolean): Promise<ActionResult> {
   await requireUser();
   if (!isRuleKind(kind)) return { ok: false, error: "알 수 없는 규칙입니다." };
   const rule = getRule(kind);
-  if (enabled) {
-    if (!currentSnapshot()) return { ok: false, error: "담당 학생을 아직 불러오지 못했습니다. 학생 카톡 화면을 먼저 확인해 주세요." };
-    if (!db.prepare("SELECT 1 FROM auto_rules WHERE kind = ?").get(kind)) return { ok: false, error: "문구를 확인하고 저장한 뒤 켜 주세요." };
-    if (kind === "admin" && rule.periods.length === 0) return { ok: false, error: "보낼 날짜와 신청 기간을 먼저 넣어 주세요." };
-    if (needsPhone(rule.text)) return { ok: false, error: NO_PHONE };
-    const order = orderProblem(kind, rule.time);
-    if (order) return { ok: false, error: order };
-  }
+  const problem = enabled ? enableProblem(rule) : null;
+  if (problem) return { ok: false, error: problem };
   transaction(() => {
     db.prepare("UPDATE auto_rules SET enabled_at = ? WHERE kind = ?").run(enabled ? (rule.enabledAt ?? Date.now()) : null, kind);
     if (!enabled) db.prepare("UPDATE auto_runs SET status = 'canceled', note = ? WHERE kind = ? AND status = 'planned'").run(TURNED_OFF, kind);

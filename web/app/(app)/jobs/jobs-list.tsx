@@ -10,18 +10,15 @@ import { formatTime } from "@/components/history-sheet";
 import { cancelJob, closeJob, findJobs, getSendPayload, recordSendResults } from "@/lib/actions";
 import type { JobSummary } from "@/lib/data";
 import {
-  DAEMON_STATE_LABELS,
   DaemonError,
-  KAKAO_BLOCKING_STATES,
-  SEND_ERROR_LABELS,
   getDaemonStatus,
   getSendResult,
   startSend,
   stopSend,
-  type DaemonStatus,
   type SendRunState,
 } from "@/lib/daemon";
 import { takeReviewed } from "@/lib/pick";
+import { accountNote, needsOf, sendProblem, supportOf, unsupportedReason, type Support } from "@/lib/send-check";
 import { JobDetail } from "./job-detail";
 
 const STATUS: Record<JobSummary["status"], { label: string; className: string }> = {
@@ -30,39 +27,23 @@ const STATUS: Record<JobSummary["status"], { label: string; className: string }>
   done: { label: "완료", className: "bg-ok-soft text-ok" },
   canceled: { label: "취소됨", className: "bg-fill text-muted" },
 };
+/** Some of them have it already: it was stopped, by hand or by a problem. */
+const HALTED = { label: "멈춤", className: "bg-warn-soft text-warn" };
+const isHalted = (job: JobSummary) => job.status === "queued" && job.sent + job.failed > 0;
 
 const POLL_MS = 1500;
 const RUN_END: Record<Exclude<SendRunState, "running">, string> = {
   done: "발송을 마쳤습니다.",
-  stopped: "발송을 중단했습니다. 아직 받지 않은 사람은 대기 중으로 남아 있어, ‘보내기’를 누르면 이어서 보냅니다.",
-  failed: "PC 프로그램이 발송을 멈췄습니다(카카오톡 상태를 확인하세요). 남은 사람은 대기 중으로 돌아갑니다.",
+  stopped: "발송을 중단했습니다. ‘이어서 보내기’를 누르면 아직 받지 않은 사람에게만 보냅니다.",
+  failed: "PC 프로그램이 발송을 멈췄습니다(카카오톡 상태를 확인하세요). ‘이어서 보내기’를 누르면 남은 사람에게만 보냅니다.",
 };
 
 type ActiveRun = { jobId: number; handled: number; total: number; /** 중단 was pressed; the PC program finishes the message it is on. */ stopping?: boolean };
-
-type Support = { images: boolean; files: boolean; multi: boolean };
-const supportOf = (status: DaemonStatus): Support => ({ images: status.images === true, files: status.files === true, multi: status.multi === true });
 
 /** "사진 2장", "파일 1개", "사진 1장·파일 1개". */
 function attachmentLabel(job: JobSummary) {
   const photos = job.fileCount - job.documentCount;
   return [photos > 0 && `사진 ${photos}장`, job.documentCount > 0 && `파일 ${job.documentCount}개`].filter(Boolean).join("·");
-}
-
-/** Which KakaoTalk a send goes out from, when that is not obvious; "" otherwise. */
-function accountNote(status: DaemonStatus | null) {
-  if (status?.kakao_account === "sandboxed") return "\n\n주의: 샌드박스 안에 켜진 카카오톡 계정으로 나갑니다.";
-  if (status?.kakao_account === "plain_of_several")
-    return "\n\n주의: 카카오톡이 여러 개 켜져 있습니다. 샌드박스 밖의 기본 카카오톡 계정으로 나갑니다.";
-  return "";
-}
-
-/** Why this PC program cannot send the job, or null. */
-function unsupportedReason(job: JobSummary, support: Support) {
-  if (job.multi && !support.multi) return "이 PC 프로그램은 메시지 여러 개, 사진·파일 6개 이상, 카톡 이름 없는 학생에게는 보낼 수 없습니다. 앱을 새 버전으로 업데이트해 주세요.";
-  if (job.documentCount > 0 && !support.files) return "이 PC 프로그램은 파일을 보낼 수 없습니다. PC 프로그램(한평생톡)을 최신 버전으로 업데이트해 주세요.";
-  if (job.fileCount > job.documentCount && !support.images) return "이 PC 프로그램은 사진을 보낼 수 없습니다. 앱을 새 버전으로 업데이트해 주세요.";
-  return null;
 }
 
 export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a new text to the same people is written. */ writePage: "/students" | "/compose" }) {
@@ -72,7 +53,7 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
   const router = useRouter();
   const [active, setActive] = useState<ActiveRun | null>(null);
   const [starting, setStarting] = useState(false);
-  const [opened, setOpened] = useState<number | null>(null);
+  const [opened, setOpened] = useState<{ id: number; onlyMissed: boolean } | null>(null);
   const [query, setQuery] = useState("");
   /** The answer to the search, also about requests older than the ones listed. */
   const [found, setFound] = useState<{ query: string; jobs: JobSummary[] } | null>(null);
@@ -200,26 +181,22 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
     const daemon = await getDaemonStatus().catch(() => null);
     // null: the PC program did not answer — that says nothing about attachments, so the button stays usable.
     if (daemon === null || job.fileCount > 0 || job.multi) setSupport(daemon && supportOf(daemon));
-    if (daemon === null) {
-      setNotice({ tone: "error", text: "PC 프로그램이 켜져 있지 않습니다. PC 프로그램을 실행한 뒤 다시 눌러 주세요." });
+    const problem = sendProblem(daemon, needsOf(job));
+    if (daemon === null || problem) {
+      setNotice({ tone: "error", text: problem ?? "" });
       return;
     }
-    if (notReady(daemon.status)) return;
-    const refusal = unsupportedReason(job, supportOf(daemon));
-    if (refusal) {
-      setNotice({ tone: "error", text: refusal });
-      return;
-    }
-    // Looked over person by person just now. Which account it goes out from is not said there: then it is asked here.
-    const reviewed = takeReviewed(job.id) && accountNote(daemon) === "";
+    const note = accountNote(daemon);
+    // Answered just now, for this very account.
+    const reviewed = takeReviewed(job.id);
     if (
-      !reviewed &&
+      !(reviewed && reviewed.account === (daemon.kakao_account ?? null)) &&
       !(await ask({
         title: `${remaining}명에게 카톡을 보낼까요?`,
         body:
           `${job.fileCount > 0 ? `${attachmentLabel(job)}도 함께 보냅니다. ` : ""}실제로 전송되며 되돌릴 수 없습니다.\n` +
           "보내는 동안 이 화면을 열어 두고, PC 카카오톡은 건드리지 마세요." +
-          accountNote(daemon),
+          (note && `\n\n주의: ${note}`),
         yes: "보내기",
       }))
     )
@@ -227,11 +204,11 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
     setNotice(null);
     // Asked again: the dialog may have been open for a while.
     const now = await getDaemonStatus().catch(() => null);
-    if (now === null) {
-      setNotice({ tone: "error", text: "PC 프로그램이 켜져 있지 않습니다. PC 프로그램을 실행한 뒤 다시 눌러 주세요." });
+    const changed = sendProblem(now, needsOf(job));
+    if (now === null || changed) {
+      setNotice({ tone: "error", text: changed ?? "" });
       return;
     }
-    if (notReady(now.status)) return;
     if ((now.kakao_account ?? null) !== (daemon.kakao_account ?? null)) {
       setNotice({ tone: "error", text: "그사이 켜져 있는 카카오톡이 바뀌어 보내지 않았습니다. 다시 눌러 어느 계정으로 나가는지 확인해 주세요." });
       return;
@@ -271,19 +248,7 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
     }
   };
 
-  /** Says why when the PC program cannot start a send now. */
-  const notReady = (status: string) => {
-    if (status === "Ready") return false;
-    setNotice({
-      tone: "error",
-      text: KAKAO_BLOCKING_STATES.has(status)
-        ? `카카오톡이 준비되지 않았습니다: ${DAEMON_STATE_LABELS[status] ?? status}`
-        : `PC 프로그램이 다른 작업 중입니다: ${DAEMON_STATE_LABELS[status] ?? status}`,
-    });
-    return true;
-  };
-
-  // Arriving from the composer (/jobs?send=<id>): offer to send the request just made. start() still asks.
+  // Arriving with a request just made (/jobs?send=<id>): send it. start() still asks, unless that was answered (takeReviewed).
   const sendParam = Number(useSearchParams().get("send"));
   // The number, not just "done": this page stays alive in the background and is shown again for the next request.
   const offered = useRef(0);
@@ -310,6 +275,10 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
     );
   }
 
+  // The numbers of the whole request, as in its row: a run that goes on after a stop counts only its own.
+  const running = active && jobs.find((job) => job.id === active.jobId);
+  const handled = running ? running.sent + running.failed : (active?.handled ?? 0);
+  const total = running ? running.total : (active?.total ?? 0);
   return (
     <div>
       {sheet}
@@ -318,13 +287,13 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
         <div className="card mb-4 flex flex-wrap items-center gap-3 p-5" role="status">
           <div className="min-w-0 flex-1">
             <p className="font-medium">
-              {active.stopping ? "중단하는 중" : "PC 카카오톡으로 보내는 중"} · {active.handled} / {active.total}명 처리
+              {active.stopping ? "중단하는 중" : "PC 카카오톡으로 보내는 중"} · {total}명 중 {handled}명 끝남
             </p>
             <p className="text-xs text-muted">
               {active.stopping ? "지금 보내던 것만 마치고 멈춥니다." : "이 화면을 닫지 마세요. 사람이 보내는 속도보다 느리게 한 명씩 보냅니다."}
             </p>
             <div className="mt-2 h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-fill-strong">
-              <div className="h-full bg-accent" style={{ width: `${active.total ? (active.handled / active.total) * 100 : 0}%` }} />
+              <div className="h-full bg-accent" style={{ width: `${total ? (handled / total) * 100 : 0}%` }} />
             </div>
           </div>
           <button type="button" className="btn" disabled={active.stopping} onClick={stop}>
@@ -336,7 +305,9 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
       <ul className="card p-2">
         {(listed === null || listed.length === 0) && <li className="py-14 text-center text-[15px] text-muted">{listed === null ? "찾는 중…" : "찾는 발송 내역이 없어요."}</li>}
         {listed?.map((job) => {
-          const status = STATUS[job.status];
+          const halted = isHalted(job);
+          const status = halted ? HALTED : STATUS[job.status];
+          const isOpen = opened?.id === job.id;
           const progress = job.total ? Math.round(((job.sent + job.failed) / job.total) * 100) : 0;
           const isActive = active?.jobId === job.id;
           return (
@@ -348,26 +319,19 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
                   {formatTime(job.createdAt)} · {job.total}명{job.fileCount > 0 && ` · ${attachmentLabel(job)}`}
                   {(job.sent > 0 || job.failed > 0) && ` · 성공 ${job.sent} / 실패 ${job.failed}`}
                 </p>
-                {job.memo && opened !== job.id && <p className="mt-0.5 truncate text-sm text-body">메모: {job.memo}</p>}
-                {job.status === "sending" && (
+                {job.memo && !isOpen && <p className="mt-0.5 truncate text-sm text-body">메모: {job.memo}</p>}
+                {job.status === "sending" && !isActive && (
                   <div className="mt-2 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-fill-strong">
                     <div className="h-full bg-accent" style={{ width: `${progress}%` }} />
                   </div>
                 )}
-                {job.failures.length > 0 && opened !== job.id && (
-                  <details className="mt-1 text-sm text-muted">
-                    <summary className="cursor-pointer">실패 {job.failed}명 보기</summary>
-                    <ul className="mt-1 space-y-0.5">
-                      {job.failures.map((failure, index) => (
-                        <li key={index}>
-                          {failure.name} — {SEND_ERROR_LABELS[failure.error ?? ""] ?? failure.error ?? "알 수 없음"}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
+                {job.failed > 0 && !isOpen && (
+                  <button type="button" className="mt-1 text-sm font-medium text-danger underline-offset-2 hover:underline" onClick={() => setOpened({ id: job.id, onlyMissed: true })}>
+                    실패한 {job.failed}명 보기
+                  </button>
                 )}
-                {job.status === "queued" && support && unsupportedReason(job, support) && (
-                  <p className="mt-1 text-sm text-muted">{unsupportedReason(job, support)}</p>
+                {job.status === "queued" && support && unsupportedReason(needsOf(job), support) && (
+                  <p className="mt-1 text-sm text-muted">{unsupportedReason(needsOf(job), support)}</p>
                 )}
               </div>
               {job.status === "queued" && (
@@ -375,20 +339,20 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={starting || pending || active !== null || (support !== null && unsupportedReason(job, support) !== null)}
+                    disabled={starting || pending || active !== null || (support !== null && unsupportedReason(needsOf(job), support) !== null)}
                     onClick={() => start(job)}
                   >
-                    보내기
+                    {halted ? "이어서 보내기" : "보내기"}
                   </button>
                   <button
                     type="button"
                     className="btn"
                     disabled={pending || starting}
                     onClick={async () => {
-                      if (await ask({ title: "이 발송을 취소할까요?", yes: "취소하기" })) run(() => cancelJob(job.id));
+                      if (await ask({ title: "이 발송을 취소할까요?", body: halted ? "이미 받은 사람은 그대로이고, 남은 사람에게는 보내지 않습니다." : "아무에게도 보내지 않습니다.", yes: "발송 취소", no: "그대로 두기" })) run(() => cancelJob(job.id));
                     }}
                   >
-                    취소
+                    발송 취소
                   </button>
                 </>
               )}
@@ -405,10 +369,10 @@ export function JobsList({ jobs, writePage }: { jobs: JobSummary[]; /** Where a 
                   결과 정리하기
                 </button>
               )}
-              <button type="button" className="btn" aria-expanded={opened === job.id} onClick={() => setOpened(opened === job.id ? null : job.id)}>
-                {opened === job.id ? "닫기" : job.status === "done" || job.status === "canceled" ? "자세히 · 다시 보내기" : "자세히"}
+              <button type="button" className="btn" aria-expanded={isOpen} onClick={() => setOpened(isOpen ? null : { id: job.id, onlyMissed: false })}>
+                {isOpen ? "접기" : job.status === "done" || job.status === "canceled" ? "자세히 · 다시 보내기" : "자세히"}
               </button>
-              {opened === job.id && <JobDetail job={job} writePage={writePage} action={action} ask={ask} busy={starting || active !== null} />}
+              {isOpen && <JobDetail job={job} onlyMissed={opened.onlyMissed} writePage={writePage} action={action} ask={ask} busy={starting || active !== null} />}
             </li>
           );
         })}

@@ -85,26 +85,25 @@ export const DAEMON_STATE_LABELS: Record<string, string> = {
 
 /** POST /send refusals (DAEMON_API.md), worded for the user. */
 const BAD_REQUEST_LABELS: Record<string, string> = {
-  images_not_supported: "이 PC 프로그램은 이미지를 보낼 수 없습니다. 앱을 새 버전으로 업데이트해 주세요.",
+  images_not_supported: "이 PC 프로그램은 사진을 보낼 수 없습니다. 앱을 새 버전으로 업데이트해 주세요.",
   files_not_supported: "이 PC 프로그램은 파일을 보낼 수 없습니다. PC 프로그램(한평생톡)을 최신 버전으로 업데이트해 주세요.",
   "file too large or empty": "파일이 너무 크거나 비어 있습니다 (하나에 50MB까지).",
   "file name not allowed": "보낼 수 없는 파일 이름이나 형식입니다(실행 파일 등).",
   "at most 5 attachments": "이 PC 프로그램은 사진·파일을 5개까지만 보낼 수 있습니다. 앱을 새 버전으로 업데이트해 주세요.",
-  "unsupported image type": "PC 프로그램이 보낼 수 없는 이미지 형식입니다. PNG·JPG·GIF 로 바꿔 주세요.",
-  "not a valid image": "이미지 파일이 손상되었거나 열 수 없습니다.",
-  "image too large or empty": "이미지가 너무 크거나 비어 있습니다 (장당 10MB까지).",
+  "unsupported image type": "PC 프로그램이 보낼 수 없는 사진 형식입니다. PNG·JPG·GIF 로 바꿔 주세요.",
+  "not a valid image": "사진 파일이 손상되었거나 열 수 없습니다.",
+  "image too large or empty": "사진이 너무 크거나 비어 있습니다 (장당 10MB까지).",
   "at most 5 images": "이 PC 프로그램은 사진을 5장까지만 보낼 수 있습니다. 앱을 새 버전으로 업데이트해 주세요.",
   "too many texts": "한 사람에게 이어 보내는 메시지가 너무 많습니다.",
-  "text or images required": "보낼 문구나 이미지가 없습니다.",
+  "text or images required": "보낼 문구나 사진이 없습니다.",
 };
 
 /** A refusal or error answered by the PC program itself; its message is written for the user. */
 export class DaemonError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
+  readonly status: number;
+  constructor(message: string, status: number) {
     super(message);
+    this.status = status;
   }
   /** It certainly did not take the request (a 5xx may have come after it started). */
   get refused() {
@@ -165,7 +164,7 @@ export const SEND_ERROR_LABELS: Record<string, string> = {
   send_failed: "전송 실패",
   kakao_not_ready: "카카오톡 준비 안 됨",
   input_not_empty: "채팅방 입력창에 쓰던 글이 있어 보내지 않음",
-  partial_sent: "일부만 보냄 (문구·이미지·파일 중 일부) — 채팅방에서 확인하세요",
+  partial_sent: "일부만 보냄 (문구·사진·파일 중 일부) — 채팅방에서 확인하세요",
   unknown_result: "보냈는지 알 수 없음 (PC 프로그램이 중간에 멈춤) — 채팅방에서 확인하세요",
   dry_run: "시험 실행(dry-run)이라 실제로 보내지 않음",
 };
@@ -183,6 +182,8 @@ export const getSendResult = () => call<SendResult>("/send/result");
 export const MAYBE_SENT = new Set(["send_failed", "partial_sent", "unknown_result"]);
 /** Of a request that is over: nothing went out to this person (still pending: it was canceled before their turn). */
 export const certainlyNot = ({ status, error }: { status: string; error: string | null }) => status === "pending" || (status === "failed" && !MAYBE_SENT.has(error ?? ""));
+/** Failures that a wrong name here explains: KakaoTalk has nobody, or somebody else, under it. */
+export const NAME_ERRORS = new Set(["not_found", "room_mismatch", "duplicate_name"]);
 /** How the title of an automatic notice's request begins. */
 export const AUTO_TITLE = "[자동]";
 
