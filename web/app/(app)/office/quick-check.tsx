@@ -8,7 +8,7 @@ export type Check = { person: Person; kind: QuickKind; candidates: Candidate[] }
 
 const GROUPS: { kind: QuickKind; title: string; note: string }[] = [
   { kind: "near", title: "번호는 같은데 이름이 조금 달라요", note: "번호만 우연히 같은 다른 사람일 수 있어요. 한 명씩 보고 골라 주세요." },
-  { kind: "name", title: "이름만 같아요", note: "번호를 맞춰 볼 수 없었어요. 동명이인일 수 있으니 쭉 훑어보고 골라 주세요." },
+  { kind: "name", title: "이름만 같아요", note: "번호를 맞춰 볼 수 없었어요. 이름만 같은 다른 사람일 수 있으니 쭉 훑어보고 골라 주세요." },
   { kind: "pick", title: "누구인지 골라 주세요", note: "비슷한 친구가 여럿이거나 번호가 달라요. 맞는 카톡 이름을 누르고, 없으면 그냥 두세요." },
 ];
 

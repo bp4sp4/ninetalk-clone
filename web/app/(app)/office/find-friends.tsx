@@ -89,8 +89,8 @@ export function FindPanel({ finding, result, people, pending, onStop, onClose, o
                   <span className="text-sm text-ok">연결됨</span>
                 ) : (
                   person && (
-                    <button type="button" className="text-sm font-medium text-accent" aria-label={`${name} 카톡 친구 확인하기`} onClick={() => onChoose(person.key)}>
-                      확인하기
+                    <button type="button" className="text-sm font-medium text-accent" aria-label={`${name} 카톡 친구 연결하기`} onClick={() => onChoose(person.key)}>
+                      연결하기
                     </button>
                   )
                 )}

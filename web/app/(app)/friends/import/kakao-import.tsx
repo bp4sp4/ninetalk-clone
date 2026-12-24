@@ -52,7 +52,7 @@ async function readingHere(): Promise<{ status: string; reading: boolean }> {
 type ReadSummary = { total: number | null; read: number; unreadable: number; unchecked: number; precise: boolean };
 
 /** paid: this staff member's students who paid on the SD site; null: the office did not send them, undefined: no office. */
-export function KakaoImport({ existingNames, groups, paid }: { existingNames: string[]; groups: Group[]; paid?: Payer[] | null }) {
+export function KakaoImport({ existingNames, groups, paid, speech }: { existingNames: string[]; groups: Group[]; paid?: Payer[] | null; /** 존댓말 or 반말 matters. */ speech: boolean }) {
   const payers = useMemo(() => paid ?? [], [paid]);
   const { pending, notice, setNotice, run } = useAction();
 
@@ -408,7 +408,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
               {paidOnly ? "결제한 학생" : "불러온 이름"} <strong>{scoped.length - pickedCount}{paidOnly ? "명" : "개"}</strong>
               {pickedCount > 0 && <> · 직접 고른 친구 <strong>{pickedCount}명</strong></>} · 새로운 친구 <strong>{newCount}명</strong>
               {uncertainCount > 0 && <span className="text-warn"> · 확인 필요 {uncertainCount}명</span>}
-              {duplicateCount > 0 && <span className="text-warn"> · 동명이인 {duplicateCount}명</span>}
+              {duplicateCount > 0 && <span className="text-warn"> · 같은 이름 {duplicateCount}명</span>}
             </p>
             <div className="ml-auto flex flex-wrap items-center gap-3">
               {uncertainCount > 0 && (
@@ -435,7 +435,7 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
           )}
           {duplicateCount > 0 && (
             <p className="border-b border-border bg-warn-soft px-4 py-2 text-xs text-warn">
-              동명이인은 이름으로 채팅방을 찾을 때 다른 사람에게 갈 수 있어 기본으로 선택하지 않았습니다. 카카오톡에서 이름을 다르게 바꾼 뒤 다시 불러오는 것을 권장합니다.
+              이름이 같은 친구는 이름으로 채팅방을 찾을 때 다른 사람에게 갈 수 있어 기본으로 선택하지 않았습니다. 카카오톡에서 이름을 다르게 바꾼 뒤 다시 불러오는 것을 권장합니다.
             </p>
           )}
 
@@ -500,10 +500,12 @@ export function KakaoImport({ existingNames, groups, paid }: { existingNames: st
           )}
 
           <div className="flex flex-wrap items-center gap-2 border-t border-border p-4">
-            <select className="input w-auto" value={senderType} onChange={(event) => setSenderType(event.target.value as SenderType)}>
-              <option value="Honorific">존댓말로 보내기</option>
-              <option value="TalkDown">반말로 보내기</option>
-            </select>
+            {speech && (
+              <select className="input w-auto" aria-label="말투" value={senderType} onChange={(event) => setSenderType(event.target.value as SenderType)}>
+                <option value="Honorific">존댓말로 보내기</option>
+                <option value="TalkDown">반말로 보내기</option>
+              </select>
+            )}
             <select className="input w-auto" value={groupId} onChange={(event) => setGroupId(event.target.value)}>
               <option value="">그룹 없이</option>
               {groups.map((group) => (
@@ -620,7 +622,7 @@ function CandidateRow({
       {payer && <PayerTag match={payer} />}
       {unpaid && <span className="rounded bg-fill px-1.5 py-0.5 text-[11px] text-muted">결제 명단에 없음</span>}
       {sameNameCount > 1 && (
-        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-800">동명이인 {sameNameCount}</span>
+        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-800">같은 이름 {sameNameCount}</span>
       )}
       {alreadyRegistered && <span className="rounded bg-fill px-1.5 py-0.5 text-[11px] text-muted">등록됨</span>}
     </li>

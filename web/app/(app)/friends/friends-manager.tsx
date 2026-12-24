@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
+import { useConfirm } from "@/components/confirm-sheet";
+import { FilterMenu } from "@/components/filter-menu";
 import { PickedOutside } from "@/components/picked-outside";
 import { NoticeBar } from "@/components/notice-bar";
 import { PageHeader } from "@/components/page-header";
@@ -15,12 +17,17 @@ import { AddFriends, wayOf, type Way } from "./add-friends";
 import type { Watch } from "./new-friends";
 
 const PAGE_SIZE = 200;
+/** In the group filter: in no group at all. */
+const NO_GROUP = 0;
 const SENDER_LABEL: Record<SenderType, string> = { Honorific: "존댓말", TalkDown: "반말" };
 
 /** The friends to write to, and apart from them (?add=…) the ways to add new ones. */
 export function FriendsManager({ friends, groups, watch, writePage }: { friends: Friend[]; groups: Group[]; /** null: not in the desktop app. */ watch: Watch | null; writePage: "/students" | "/compose" }) {
   const { pending, notice, setNotice, run } = useAction();
+  const { ask, sheet } = useConfirm();
   const router = useRouter();
+  /** 존댓말 and 반말 matter only to the plain writing page: 학생 카톡 sends one text to everybody. */
+  const speech = writePage === "/compose";
 
   const asked = useSearchParams().get("add");
   const adding = asked !== null;
@@ -39,7 +46,7 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
   };
 
   const [query, setQuery] = useState("");
-  const [groupFilter, setGroupFilter] = useState("all");
+  const [groupIds, setGroupIds] = useState<number[]>([]);
   const [senderFilter, setSenderFilter] = useState<"all" | SenderType>("all");
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [visible, setVisible] = useState(PAGE_SIZE);
@@ -69,16 +76,16 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
 
   const groupNames = useMemo(() => new Map(groups.map((group) => [group.id, group.label])), [groups]);
 
+  // One that was deleted meanwhile does not filter.
+  const chosenGroups = useMemo(() => groupIds.filter((id) => id === NO_GROUP || groupNames.has(id)), [groupIds, groupNames]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return friends.filter((friend) => {
       if (q && !friend.name.toLowerCase().includes(q) && !friend.memo.toLowerCase().includes(q)) return false;
-      if (senderFilter !== "all" && friend.senderType !== senderFilter) return false;
-      if (groupFilter === "none") return friend.groupIds.length === 0;
-      if (groupFilter !== "all") return friend.groupIds.includes(Number(groupFilter));
-      return true;
+      if (speech && senderFilter !== "all" && friend.senderType !== senderFilter) return false;
+      return chosenGroups.length === 0 || chosenGroups.some((id) => (id === NO_GROUP ? friend.groupIds.length === 0 : friend.groupIds.includes(id)));
     });
-  }, [friends, query, groupFilter, senderFilter]);
+  }, [friends, query, chosenGroups, speech, senderFilter]);
 
   const selectedIds = [...selected].filter((id) => friends.some((friend) => friend.id === id));
   const inList = new Set(filtered.map((friend) => friend.id));
@@ -123,6 +130,7 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
 
   return (
     <>
+      {sheet}
       <div hidden={!adding}>
         <PageHeader title="새 친구 추가" description="카카오톡에 있는 친구를 한평생톡에 넣어요." />
         <AddFriends
@@ -131,6 +139,7 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
           names={names}
           groups={groups}
           watch={watch}
+          speech={speech}
           onAdded={(added) => {
             setAdded((current) => [...(current ?? []), ...added]);
             setRecent((current) => [...current, ...added]);
@@ -155,14 +164,9 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
 
       <div className="space-y-5" hidden={adding}>
         <PageHeader title="카톡 친구" description="한평생톡에서 카톡을 보낼 수 있는 친구예요.">
-          <div className="flex flex-wrap gap-2">
-            <Link href="/friends/import" className="btn btn-kakao">
-              카톡 친구 불러오기
-            </Link>
-            <button type="button" className="btn btn-primary" onClick={() => open("find")}>
-              + 새 친구 추가
-            </button>
-          </div>
+          <button type="button" className="btn btn-primary" onClick={() => open("find")}>
+            + 새 친구 추가
+          </button>
         </PageHeader>
         <NoticeBar notice={notice} onClose={() => setNotice(null)} />
 
@@ -184,27 +188,27 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
                 setVisible(PAGE_SIZE);
               }}
             />
-            <select className="input w-auto" value={groupFilter} onChange={(event) => setGroupFilter(event.target.value)}>
-              <option value="all">모든 그룹</option>
-              <option value="none">그룹 없음</option>
-              {groups.map((group) => (
-                <option key={group.id} value={group.id}>
-                  {group.label}
-                </option>
-              ))}
-            </select>
-            <select
-              className="input w-auto"
-              value={senderFilter}
-              onChange={(event) => setSenderFilter(event.target.value as "all" | SenderType)}
-            >
-              <option value="all">모든 말투</option>
-              <option value="Honorific">존댓말</option>
-              <option value="TalkDown">반말</option>
-            </select>
+            {groups.length > 0 && (
+              <FilterMenu
+                label="그룹"
+                options={[...groups.map((group) => ({ value: group.id, label: `${group.label} (${group.memberCount}명)` })), { value: NO_GROUP, label: "그룹 없음" }]}
+                value={chosenGroups}
+                onChange={(next) => {
+                  setGroupIds(next);
+                  setVisible(PAGE_SIZE);
+                }}
+              />
+            )}
+            {speech && (
+              <select className="input w-auto" aria-label="말투" value={senderFilter} onChange={(event) => setSenderFilter(event.target.value as "all" | SenderType)}>
+                <option value="all">모든 말투</option>
+                <option value="Honorific">존댓말</option>
+                <option value="TalkDown">반말</option>
+              </select>
+            )}
             <span className="ml-auto text-sm text-muted">
-              {filtered.length} / {friends.length}명
-              {duplicateNames > 0 && <span className="ml-2 text-warn">동명이인 {duplicateNames}명</span>}
+              {filtered.length < friends.length ? `${friends.length}명 중 ${filtered.length}명` : `${friends.length}명`}
+              {duplicateNames > 0 && <span className="ml-2 text-warn">같은 이름 {duplicateNames}명</span>}
             </span>
           </div>
 
@@ -217,12 +221,16 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
               <button type="button" className="btn btn-primary" disabled={pending} onClick={() => write(friends.filter((friend) => selected.has(friend.id)), "고른 친구")}>
                 {selectedIds.length}명에게 카톡 쓰기
               </button>
-              <button type="button" className="btn" disabled={pending} onClick={() => run(() => setFriendsSenderType(selectedIds, "Honorific"))}>
-                존댓말로
-              </button>
-              <button type="button" className="btn" disabled={pending} onClick={() => run(() => setFriendsSenderType(selectedIds, "TalkDown"))}>
-                반말로
-              </button>
+              {speech && (
+                <>
+                  <button type="button" className="btn" disabled={pending} onClick={() => run(() => setFriendsSenderType(selectedIds, "Honorific"))}>
+                    존댓말로
+                  </button>
+                  <button type="button" className="btn" disabled={pending} onClick={() => run(() => setFriendsSenderType(selectedIds, "TalkDown"))}>
+                    반말로
+                  </button>
+                </>
+              )}
               {groups.length > 0 && (
                 <select
                   className="input w-auto"
@@ -243,12 +251,11 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
               )}
               <button
                 type="button"
-                className="btn btn-danger ml-auto"
+                className="btn ml-auto text-danger"
                 disabled={pending}
-                onClick={() => {
-                  if (confirm(`${selectedIds.length}명을 삭제할까요? 그룹에서도 빠집니다.`)) {
+                onClick={async () => {
+                  if (await ask({ title: `카톡 친구 ${selectedIds.length}명을 삭제할까요?`, body: "한평생톡에서만 없어지고 카카오톡 친구는 그대로예요. 그룹에서도 빠지고 메모도 없어져요.", yes: "삭제" }))
                     run(() => deleteFriends(selectedIds), () => setSelected(new Set()));
-                  }
                 }}
               >
                 삭제
@@ -281,11 +288,12 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
                 <thead className="text-left text-xs text-muted">
                   <tr className="border-b border-border">
                     <th className="w-10 px-4 py-2">
-                      <input type="checkbox" checked={allFilteredSelected} onChange={toggleAll} aria-label="전체 선택" />
+                      <input type="checkbox" className="check" checked={allFilteredSelected} onChange={toggleAll} aria-label="전체 선택" />
                     </th>
                     <th className="px-2 py-2">이름</th>
-                    <th className="px-2 py-2">말투</th>
+                    {speech && <th className="px-2 py-2">말투</th>}
                     <th className="px-2 py-2">그룹</th>
+                    <th className="px-4 py-2" />
                   </tr>
                 </thead>
                 <tbody>
@@ -294,6 +302,8 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
                       <td className="px-4 py-2">
                         <input
                           type="checkbox"
+                          id={`friend-${friend.id}`}
+                          className="check"
                           checked={selected.has(friend.id)}
                           onChange={() => toggle(friend.id)}
                           aria-label={`${friend.name} 선택`}
@@ -321,22 +331,17 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
                             </button>
                           </form>
                         ) : (
-                          <button
-                            type="button"
-                            className="text-left hover:underline"
-                            title="눌러서 이름 수정"
-                            onClick={() => setEditing({ id: friend.id, name: friend.name })}
-                          >
+                          <label htmlFor={`friend-${friend.id}`} className="block cursor-pointer text-[15px] break-words">
                             {friend.name}
                             {friend.duplicateCount > 1 && (
                               <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-800">
-                                동명이인 {friend.duplicateCount}
+                                같은 이름 {friend.duplicateCount}명
                               </span>
                             )}
-                          </button>
+                          </label>
                         )}
                       </td>
-                      <td className="px-2 py-2">
+                      {speech && <td className="px-2 py-2">
                         <button
                           type="button"
                           disabled={pending}
@@ -350,7 +355,7 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
                         >
                           {SENDER_LABEL[friend.senderType]}
                         </button>
-                      </td>
+                      </td>}
                       <td className="px-2 py-2">
                         <div className="flex flex-wrap gap-1">
                           {innermost(friend.groupIds, groups).map((groupId) => (
@@ -359,6 +364,11 @@ export function FriendsManager({ friends, groups, watch, writePage }: { friends:
                             </span>
                           ))}
                         </div>
+                      </td>
+                      <td className="px-4 py-2 text-right whitespace-nowrap">
+                        <button type="button" className="text-sm text-muted underline-offset-2 hover:underline" aria-label={`${friend.name} 이름 수정`} onClick={() => setEditing({ id: friend.id, name: friend.name })}>
+                          이름 수정
+                        </button>
                       </td>
                     </tr>
                   ))}

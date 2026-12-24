@@ -19,8 +19,8 @@ const FOUND_MOST = 30;
 /** The usual way from a first question to a student; offered while there is no group yet. */
 const STARTERS = ["신규 문의", "상담 중", "등록 예정", "보류"];
 
-/** A group's id, or one of the two lists every friend is in. */
-type View = number | "all" | "none";
+/** A group's id, or the friends in no group. The list of all friends is the page 카톡 친구. */
+type View = number | "none";
 
 function agoText(last: LastSent | undefined, today: string) {
   if (!last) return "보낸 적 없음";
@@ -119,7 +119,7 @@ export function GroupsManager({
   const [memo, setMemo] = useState<{ id: number; text: string } | null>(null);
 
   // The group shown may have been deleted.
-  const view: View = chosen !== null && (typeof chosen === "string" || groups.some((item) => item.id === chosen)) ? chosen : (groups[0]?.id ?? "all");
+  const view: View = chosen !== null && (typeof chosen === "string" || groups.some((item) => item.id === chosen)) ? chosen : (groups[0]?.id ?? "none");
   const group = typeof view === "number" ? groups.find((item) => item.id === view)! : null;
   const inside = useMemo(() => groups.filter((item) => item.parentId === group?.id), [groups, group]);
   const outer = group?.parentId ? groups.find((item) => item.id === group.parentId)! : null;
@@ -129,7 +129,7 @@ export function GroupsManager({
   const ungrouped = useMemo(() => friends.filter((friend) => friend.groupIds.length === 0).length, [friends]);
 
   const people = useMemo(
-    () => friends.filter((friend) => (view === "all" ? true : view === "none" ? friend.groupIds.length === 0 : friend.groupIds.includes(view))),
+    () => friends.filter((friend) => (view === "none" ? friend.groupIds.length === 0 : friend.groupIds.includes(view))),
     [friends, view],
   );
   const loose = useMemo(() => (inside.length > 0 ? people.filter((friend) => !inside.some((item) => friend.groupIds.includes(item.id))) : []), [people, inside]);
@@ -303,7 +303,6 @@ export function GroupsManager({
             </div>
           )}
           <div className="mt-4 space-y-1.5 border-t border-border pt-4">
-            {tab("all", "모든 카톡 친구", friends.length)}
             {tab("none", "그룹 없는 친구", ungrouped)}
           </div>
         </section>
@@ -328,12 +327,12 @@ export function GroupsManager({
           ) : (
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="mr-auto text-xl font-bold">
-                {group ? group.label : view === "all" ? "모든 카톡 친구" : "그룹 없는 친구"} <span className="text-accent">{people.length}명</span>
+                {group ? group.label : "그룹 없는 친구"} <span className="text-accent">{people.length}명</span>
               </h2>
               {group && (
                 <>
-                  <button type="button" className="btn" aria-expanded={adding} onClick={() => setAdding(!adding)}>
-                    사람 넣기
+                  <button type="button" className="btn" aria-expanded={adding} onClick={() => (setAdding(!adding), setQuery(""), setAddQuery(""), setPasted(null))}>
+                    {adding ? "넣기 끝내기" : "사람 넣기"}
                   </button>
                   <button type="button" className="btn btn-primary" disabled={pending || people.length === 0} onClick={() => write(people)}>
                     {people.length > 0 ? `${people.length}명 모두에게 카톡 쓰기` : "카톡 쓰기"}
@@ -353,17 +352,17 @@ export function GroupsManager({
                 disabled={pending}
                 onClick={async () => {
                   if (await ask({
-                    title: `‘${group.label}’ 그룹을 지울까요?`,
+                    title: `‘${group.label}’ 그룹을 삭제할까요?`,
                     body: outer
                       ? `소그룹만 없어지고, 사람들은 ‘${outer.name}’ 그룹에 그대로 남습니다.`
                       : inside.length > 0
-                        ? `그룹만 없어지고, 카톡 친구와 메모는 그대로 남습니다. 안에 있는 소그룹 ${inside.length}개는 지워지지 않고 따로 남습니다.`
+                        ? `그룹만 없어지고, 카톡 친구와 메모는 그대로 남습니다. 안에 있는 소그룹 ${inside.length}개는 없어지지 않고 따로 남습니다.`
                         : "그룹만 없어지고, 카톡 친구와 메모는 그대로 남습니다.",
-                    yes: "지우기",
+                    yes: "삭제",
                   })) run(() => deleteGroup(group.id), () => setChosen(outer?.id ?? null));
                 }}
               >
-                그룹 지우기
+                그룹 삭제
               </button>
             </div>
           )}
@@ -439,7 +438,10 @@ export function GroupsManager({
                           type="button"
                           className="btn btn-primary px-3 py-1.5 text-sm"
                           disabled={pending}
-                          onClick={() => run(() => addToGroup(group.id, found.map((friend) => friend.id)), () => setAddQuery(""))}
+                          onClick={async () => {
+                            if (await ask({ title: `${found.length}명을 모두 넣을까요?`, body: `이름에 ‘${addQuery.trim()}’이(가) 들어간 카톡 친구 ${found.length}명이 ‘${group.label}’ 그룹에 들어가요.${found.length > FOUND_MOST ? ` 화면에는 ${FOUND_MOST}명까지만 보여요.` : ""}`, yes: "모두 넣기" }))
+                              run(() => addToGroup(group.id, found.map((friend) => friend.id)), () => setAddQuery(""));
+                          }}
                         >
                           찾은 {found.length}명 모두 넣기
                         </button>
@@ -459,7 +461,7 @@ export function GroupsManager({
                       그룹 없는 친구에서 고르기
                     </button>
                     <Link href="/friends?add=find" className="underline-offset-2 hover:underline">
-                      카톡에서 새 친구 추가
+                      새 친구 추가
                     </Link>
                   </div>
                 </>
@@ -485,7 +487,8 @@ export function GroupsManager({
             </div>
           )}
 
-          <div className="mt-4 flex flex-wrap gap-2">
+          {/* One search at a time: while people are being put in, the one above is for them. */}
+          <div className="mt-4 flex flex-wrap gap-2" hidden={group !== null && adding}>
             <input
               className="input min-w-48 flex-1"
               type="search"

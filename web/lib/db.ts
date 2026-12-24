@@ -189,11 +189,20 @@ CREATE TABLE IF NOT EXISTS saved_texts (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   label   TEXT NOT NULL,
   text    TEXT NOT NULL,
+  image_first INTEGER NOT NULL DEFAULT 0,
   UNIQUE (user_id, label)
+);
+CREATE TABLE IF NOT EXISTS saved_text_files (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT, -- never used twice: an old list on screen must not get another photo
+  text_id   INTEGER NOT NULL REFERENCES saved_texts(id) ON DELETE CASCADE,
+  file_name TEXT NOT NULL,
+  mime      TEXT NOT NULL,
+  size      INTEGER NOT NULL,
+  path      TEXT NOT NULL
 );
 `;
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 const globalForDb = globalThis as unknown as { ninetalkDb?: DatabaseSync; ninetalkSchema?: number };
 
@@ -230,6 +239,10 @@ function migrate(conn: DatabaseSync) {
   }
   if (!linkColumns.some((column) => column.name === "auto")) {
     conn.exec("ALTER TABLE office_links ADD COLUMN auto INTEGER NOT NULL DEFAULT 0");
+  }
+  const textColumns = conn.prepare("PRAGMA table_info(saved_texts)").all() as { name: string }[];
+  if (!textColumns.some((column) => column.name === "image_first")) {
+    conn.exec("ALTER TABLE saved_texts ADD COLUMN image_first INTEGER NOT NULL DEFAULT 0");
   }
 }
 

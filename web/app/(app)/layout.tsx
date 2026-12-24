@@ -5,8 +5,12 @@ import { BackButton } from "@/components/back-button";
 import { DaemonStatus } from "@/components/daemon-status";
 import { NavLinks } from "@/components/nav-links";
 import { UpdateBanner } from "@/components/update-banner";
+import { WhatsNew } from "@/components/whats-new";
 import { requireUser } from "@/lib/auth";
+import { CHANGELOG, changesSince } from "@/lib/changelog";
+import { getSetting, setSetting } from "@/lib/db";
 import { localMode } from "@/lib/local-mode";
+import { getFriends } from "@/lib/data";
 
 async function UserBadge() {
   const user = await requireUser();
@@ -38,6 +42,20 @@ async function LogoutButton() {
   );
 }
 
+/** The version, what is new in it (once, after an update) and the list of all updates. */
+async function Version() {
+  await connection();
+  await requireUser();
+  const current = process.env.NINETALK_APP_VERSION ?? ""; // desktop/main.js
+  if (!localMode() || !current) return <WhatsNew version="" news={[]} all={CHANGELOG} />;
+  const seen = getSetting("seen_version");
+  if (seen === current) return <WhatsNew version={current} news={[]} all={CHANGELOG} />;
+  // Nothing is new to somebody who starts with this version: they have no friends yet.
+  const news = seen === null && (await getFriends()).length === 0 ? [] : changesSince(seen, current);
+  if (news.length === 0) setSetting("seen_version", current);
+  return <WhatsNew version={current} news={news} all={CHANGELOG} />;
+}
+
 export default function AppLayout({ children }: LayoutProps<"/">) {
   return (
     <div className="min-h-screen md:flex">
@@ -56,6 +74,9 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
               <LogoutButton />
             </Suspense>
           </div>
+          <Suspense>
+            <Version />
+          </Suspense>
         </div>
       </aside>
       <main className="min-w-0 flex-1 px-4 py-6 md:px-7">

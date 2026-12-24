@@ -1,7 +1,7 @@
 import "server-only";
 // Registers new KakaoTalk friends by itself. Reading the friends moves KakaoTalk's window, so it is done only while nobody
 // uses the PC, stops as soon as somebody is back, and never gets in the way of a send. On a PC that is always in use,
-// "지금 확인" reads them right away.
+// "지금 찾기" reads them right away.
 //
 // Only friends who came after it was turned on are added: the ones there at that time are remembered (seen_friends), and
 // whoever of them was not registered was left out on purpose. Nobody is ever removed or renamed. When it is not certain
@@ -100,7 +100,7 @@ export const groupOf = (userId: number, { groupId }: FriendWatch) =>
 
 /** A send is announced or going out: KakaoTalk is needed for it. */
 export const sendComing = () => runsWith("planned").length > 0 || runsWith("sending").length > 0;
-/** asked: the press of "지금 확인" it is for, or 0; it may go on until that is taken back. */
+/** asked: the press of "지금 찾기" it is for, or 0; it may go on until that is taken back. */
 const mayRead = (since: number, asked: number) => {
   const watch = getFriendWatch();
   return watch.on && watch.since === since && !isPaused() && (asked ? askedNow() === asked : awaySeconds() >= AWAY_SECONDS) && !sendComing();

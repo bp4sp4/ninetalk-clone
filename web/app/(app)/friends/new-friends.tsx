@@ -9,14 +9,14 @@ import type { Group } from "@/lib/data";
 
 const SHOWN = 10;
 const POLL_MS = 1000;
-/** Right after a reading ends, a click meant for "그만 확인하기" must not start another one. */
+/** Right after a reading ends, a click meant for "그만 찾기" must not start another one. */
 const REST_MS = 1500;
 
 export type Watch = {
   on: boolean;
   groupId: number | null;
   ready: boolean;
-  /** "지금 확인" was pressed and is not done yet. */
+  /** "지금 찾기" was pressed and is not done yet. */
   asked: boolean;
   /** When the last reading was. */
   checked: string | null;
@@ -97,11 +97,11 @@ export function NewFriends({ watch: { on, groupId, ready, asked, checked, note, 
         <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
           {checking ? (
             <button type="button" className="btn" disabled={pending} onClick={() => run(() => checkNewFriends(false))}>
-              그만 확인하기
+              그만 찾기
             </button>
           ) : (
             <button type="button" className="btn btn-primary" disabled={pending || resting} onClick={() => run(() => checkNewFriends(true), () => setChecking(true))}>
-              지금 확인
+              지금 찾기
             </button>
           )}
           <p className="text-muted" role="status">
@@ -113,7 +113,7 @@ export function NewFriends({ watch: { on, groupId, ready, asked, checked, note, 
       {checking && found.length > 0 && (
         <div className="mt-4 rounded-2xl bg-fill px-4 pt-3 pb-1">
           <p className="text-[15px] font-medium">지금까지 찾은 새 이름 {found.length}개</p>
-          <p className="mt-1 text-sm text-body">추가하려던 사람이 나왔으면 바로 추가하고 ‘그만 확인하기’를 눌러도 돼요.</p>
+          <p className="mt-1 text-sm text-body">추가하려던 사람이 나왔으면 바로 추가하고 ‘그만 찾기’를 눌러도 돼요.</p>
           <ul className="mt-1">
             {found.slice(0, SHOWN).map(({ name, uncertain }) => (
               <li key={name} className="flex min-h-14 items-center gap-3 border-b border-border py-2 last:border-0">

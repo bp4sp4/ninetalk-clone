@@ -4,7 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import { NoticeBar } from "@/components/notice-bar";
 import type { useAction } from "@/components/use-action";
 import { formatBytes, isImageType } from "@/lib/attachments";
+import { getDaemonStatus, type DaemonStatus } from "@/lib/daemon";
 import { MAX_MESSAGE, MESSAGE_BREAK, splitMessages } from "@/lib/message";
+import { accountNote, sendProblem, type Needs } from "@/lib/send-check";
+
+const POLL_MS = 4000;
 
 export type ReviewItem = {
   id: number;
@@ -28,6 +32,7 @@ export function ReviewSheet({
   items,
   files,
   imageFirst,
+  needs,
   action,
   onEdit,
   onRevert,
@@ -39,12 +44,14 @@ export function ReviewSheet({
   items: ReviewItem[];
   files: File[];
   imageFirst: boolean;
+  needs: Needs;
   action: ReturnType<typeof useAction>;
   onEdit: (id: number, text: string) => void;
   onRevert: (id: number) => void;
   onRemove: (ids: number[]) => void;
   onLink: (id: number, kakaoName: string) => void;
-  onSend: () => void;
+  /** account: the KakaoTalk it goes out from (kakao_account in /status). */
+  onSend: (account: string | null) => void;
   onClose: () => void;
 }) {
   const { pending, notice, setNotice } = action;
@@ -55,12 +62,41 @@ export function ReviewSheet({
     if (!dialog.open) dialog.showModal();
     return () => dialog.close();
   }, []);
+  /** undefined: not asked yet; null: the PC program does not answer. */
+  const [daemon, setDaemon] = useState<DaemonStatus | null | undefined>(undefined);
+  useEffect(() => {
+    let gone = false;
+    const poll = async () => {
+      const status = await getDaemonStatus().catch(() => null);
+      if (!gone) setDaemon(status);
+    };
+    poll();
+    const timer = setInterval(poll, POLL_MS);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+    };
+  }, []);
+  // Said here, before a request is made: one that cannot go out would stay behind in 발송 내역.
+  const blocked = daemon === undefined ? null : sendProblem(daemon, needs);
+  const account = accountNote(daemon ?? null);
+  const [checking, setChecking] = useState(false);
+  const send = async () => {
+    if (checking) return;
+    setChecking(true);
+    const now = await getDaemonStatus().catch(() => null);
+    setDaemon(now);
+    setChecking(false);
+    // The account it goes out from is said above the button: if it changed just now, that is read first.
+    if (sendProblem(now, needs) === null && accountNote(now) === account) onSend(now?.kakao_account ?? null);
+  };
   const [onlyMarked, setOnlyMarked] = useState(false);
   const [query, setQuery] = useState("");
   /** The one message being changed. */
   const [writing, setWriting] = useState<{ id: number; index: number } | null>(null);
 
   const going = items.filter((item) => !item.stop);
+  const stopped = items.length - going.length;
   const marked = items.filter((item) => item.stop || item.warnings.length > 0);
   const unlinked = items.filter((item) => item.kakaoName === null);
   const q = query.trim().toLowerCase();
@@ -95,7 +131,9 @@ export function ReviewSheet({
             보내기 전 검토
           </h2>
           <p className="mt-1 text-[15px] text-body">
-            <strong className="text-accent">{going.length}명</strong>에게 아래 그대로 가요.{attached && ` ${attached}도 함께 가요.`} 말풍선을 누르면 그 사람 것만 고칠 수 있어요.
+            <strong className="text-accent">{going.length}명</strong>에게 아래 그대로 가요.
+            {stopped > 0 && <strong className="text-danger"> {stopped}명은 못 보내요.</strong>}
+            {attached && ` ${attached}도 함께 가요.`} 말풍선을 누르면 그 사람 것만 고칠 수 있어요.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-1.5">
             <button type="button" className="chip" aria-pressed={!onlyMarked || marked.length === 0} onClick={() => setOnlyMarked(false)}>
@@ -186,13 +224,19 @@ export function ReviewSheet({
           {shown.length === 0 && <li className="py-14 text-center text-sm text-[#3b4a57]">{items.length === 0 ? "보낼 사람이 없어요. 닫고 다시 골라 주세요." : "찾는 사람이 없어요."}</li>}
         </ul>
         <footer className="mt-4">
-          <p className="mb-2.5 text-center text-sm text-muted">누르면 바로 보내기 시작하고 되돌릴 수 없어요. 보내는 동안 PC 카카오톡은 건드리지 마세요.</p>
+          {blocked && (
+            <p role="alert" className="mb-2.5 rounded-2xl bg-danger-soft px-4 py-3 text-[15px] font-medium text-danger">
+              지금은 보낼 수 없어요. {blocked}
+              <span className="block text-sm font-normal">준비되면 이 창에서 바로 보낼 수 있어요. 쓴 내용은 그대로 있어요.</span>
+            </p>
+          )}
+          <p className="mb-2.5 text-center text-sm text-muted">누르면 바로 보내기 시작하고 되돌릴 수 없어요. 보내는 동안 PC 카카오톡은 건드리지 마세요.{account && <strong className="block font-medium text-warn">{account}</strong>}</p>
           <div className="flex gap-2">
             <button type="button" className="btn min-h-13 rounded-2xl px-6" disabled={pending} onClick={onClose}>
               닫고 고치기
             </button>
-            <button type="button" className="btn btn-primary min-h-13 flex-1 rounded-2xl text-[17px] font-bold" disabled={pending || going.length === 0} onClick={onSend}>
-              {pending ? "준비하고 있어요" : `${going.length}명에게 보내기`}
+            <button type="button" className="btn btn-primary min-h-13 flex-1 rounded-2xl text-[17px] font-bold" disabled={pending || checking || daemon === undefined || blocked !== null || going.length === 0} onClick={send}>
+              {pending || checking ? "준비하고 있어요" : `${going.length}명에게 보내기`}
             </button>
           </div>
         </footer>

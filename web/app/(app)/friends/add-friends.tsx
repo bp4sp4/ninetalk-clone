@@ -11,7 +11,7 @@ import { FindFriend } from "./find-friend";
 import { NewFriends, type Watch } from "./new-friends";
 
 export type Way = "find" | "new" | "many";
-const WAYS: Record<Way, string> = { find: "이름으로 찾기", new: "새로 생긴 친구", many: "한꺼번에 넣기" };
+const WAYS: Record<Way, string> = { find: "이름으로 찾기", new: "새로 생긴 친구", many: "이름 붙여넣기" };
 /** From the address; anything else is the first way. */
 export const wayOf = (value: string | null, watched: boolean): Way => (value === "many" || (value === "new" && watched) ? value : "find");
 
@@ -23,7 +23,7 @@ async function readCsv(file: File): Promise<string> {
 }
 
 /** Everything that adds KakaoTalk friends, apart from the list of those already here. */
-export function AddFriends({ way, onWay, names, groups, watch, onAdded }: { way: Way; onWay: (way: Way) => void; /** Registered names, the latest first. */ names: string[]; groups: Group[]; /** null: not in the desktop app. */ watch: Watch | null; onAdded: (names: string[]) => void }) {
+export function AddFriends({ way, onWay, names, groups, watch, speech, onAdded }: { way: Way; onWay: (way: Way) => void; /** Registered names, the latest first. */ names: string[]; groups: Group[]; /** null: not in the desktop app. */ watch: Watch | null; /** 존댓말 or 반말 matters. */ speech: boolean; onAdded: (names: string[]) => void }) {
   const { pending, notice, setNotice, run } = useAction();
   const [senderType, setSenderType] = useState<SenderType>("Honorific");
   const [groupId, setGroupId] = useState("");
@@ -50,10 +50,12 @@ export function AddFriends({ way, onWay, names, groups, watch, onAdded }: { way:
 
   const options = (
     <div className="flex flex-wrap gap-2">
-      <select className="input w-auto" aria-label="추가할 친구의 말투" value={senderType} onChange={(event) => setSenderType(event.target.value as SenderType)}>
-        <option value="Honorific">존댓말로 보내기</option>
-        <option value="TalkDown">반말로 보내기</option>
-      </select>
+      {speech && (
+        <select className="input w-auto" aria-label="추가할 친구의 말투" value={senderType} onChange={(event) => setSenderType(event.target.value as SenderType)}>
+          <option value="Honorific">존댓말로 보내기</option>
+          <option value="TalkDown">반말로 보내기</option>
+        </select>
+      )}
       <select className="input w-auto" aria-label="추가할 친구를 넣을 그룹" value={groupId} onChange={(event) => setGroupId(event.target.value)}>
         <option value="">그룹에 안 넣기</option>
         {groups.map((group) => (
@@ -78,6 +80,10 @@ export function AddFriends({ way, onWay, names, groups, watch, onAdded }: { way:
                 {key === "new" && watch !== null && watch.doubtful.length > 0 && <span className="text-accent">{watch.doubtful.length}</span>}
               </button>
             ))}
+          {/* A screen of its own: it reads the whole list, once, at the beginning. */}
+          <Link href="/friends/import" className="-mb-px flex min-h-12 shrink-0 items-center border-b-2 border-transparent text-base font-medium text-muted hover:text-foreground">
+            카톡 친구 전체 불러오기
+          </Link>
         </div>
 
         {/* Out of sight, not gone: a search, a reading or a pasted list goes on while another way is looked at. */}
@@ -120,15 +126,6 @@ export function AddFriends({ way, onWay, names, groups, watch, onAdded }: { way:
               {pastedNames.length > newCount && <span className="text-sm text-muted">{pastedNames.length - newCount}명은 이미 있는 친구예요.</span>}
             </div>
           </form>
-          <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-3 border-t border-border pt-5">
-            <div className="min-w-60 flex-1">
-              <h2 className="text-[17px] font-bold">카톡 친구 불러오기</h2>
-              <p className="mt-1 text-sm text-body">처음 쓸 때 한 번 하면 돼요. 윈도우에서는 친구가 1,000명이면 20분 넘게 걸릴 수 있어요.</p>
-            </div>
-            <Link href="/friends/import" className="btn btn-kakao">
-              불러오기
-            </Link>
-          </div>
         </div>
       </section>
     </div>

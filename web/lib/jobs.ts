@@ -1,7 +1,7 @@
 import "server-only";
 // Send jobs in the database and on disk, shared by the pages (lib/actions.ts, lib/student-actions.ts) and the
 // automatic notices (lib/auto/runner.ts), which run without a request.
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { attachmentsProblem, isImageType } from "./attachments";
 import { getSendResult } from "./daemon";
@@ -34,6 +34,12 @@ export async function storeFiles(folder: string, files: File[]): Promise<StoredF
     stored.push({ file_name: file.name, mime: file.type || "application/octet-stream", size: file.size, path: path.relative(DATA_DIR, filePath) });
   }
   return stored;
+}
+
+/** Takes files that nothing uses any more off the disk. One that cannot be deleted just stays. */
+export async function removeStoredFiles(files: readonly { path: string }[]) {
+  for (const file of files) await rm(path.join(DATA_DIR, file.path), { force: true }).catch(() => {});
+  for (const dir of new Set(files.map((file) => path.dirname(file.path)))) await rmdir(path.join(DATA_DIR, dir)).catch(() => {});
 }
 
 /** Copies, so a job keeps its files when the notice they came from is changed. */

@@ -5,9 +5,9 @@ import type { StoredFile } from "../jobs";
 import { allCareStudents, autoOffStudents, studentLinks } from "../students";
 import type { Snapshot } from "../sd/types";
 import { atTime, localDate, phaseOf } from "./schedule";
-import { commonValues, examOver, fillTemplate, forStudent, RULE_INFO, RULE_KINDS, studentSemester, takenByOther, targetsOn, tokenValues, type AdminPeriod, type RuleKind } from "./rules";
+import { addDays, commonValues, examOver, fillTemplate, forStudent, RULE_INFO, RULE_KINDS, studentSemester, takenByOther, targetsOn, tokenValues, type AdminPeriod, type RuleKind } from "./rules";
 
-export type Rule = { kind: RuleKind; enabledAt: number | null; time: string; text: string; imageFirst: boolean; periods: AdminPeriod[]; files: StoredFile[] };
+export type Rule = { kind: RuleKind; /** Looked over and saved once: only then it can be turned on. */ saved: boolean; enabledAt: number | null; time: string; text: string; imageFirst: boolean; periods: AdminPeriod[]; files: StoredFile[] };
 export type RunStatus = "planned" | "sending" | "done" | "empty" | "held" | "missed" | "canceled" | "failed";
 export type Run = { id: number; kind: RuleKind; date: string; status: RunStatus; sendAt: number | null; approved: boolean; people: number; note: string; jobId: number | null };
 
@@ -30,6 +30,7 @@ export function getRules(): Rule[] {
     const row = rows.find((item) => item.kind === kind);
     return {
       kind,
+      saved: row !== undefined,
       enabledAt: row?.enabled_at ?? null,
       time: row?.send_time ?? RULE_INFO[kind].defaultTime,
       text: row?.text ?? RULE_INFO[kind].draft,
@@ -129,6 +130,22 @@ export function dueToday(snapshot: Snapshot, now: Date): Map<number, string> {
     for (const { studentId } of audienceOf(rule, snapshot, today).people) if (!due.has(studentId) || rule.time < due.get(studentId)!) due.set(studentId, rule.time);
   }
   return due;
+}
+
+export type Coming = { kind: RuleKind; date: string; time: string; people: number; /** Left out because there is no KakaoTalk name. */ unlinked: number };
+/** What goes out by itself in the rest of today and tomorrow, with the students as they are now. */
+export function comingRuns(snapshot: Snapshot, now: Date): Coming[] {
+  const today = localDate(now);
+  return [today, addDays(today, 1)].flatMap((date) =>
+    getRules()
+      .filter((rule) => willStillRun(rule, date) && (date !== today || getRun(rule.kind, date) !== null || phaseOf(now, date, rule.time) !== "missed"))
+      .map((rule) => {
+        const { people, skipped } = audienceOf(rule, snapshot, date);
+        return { kind: rule.kind, date, time: rule.time, people: people.length, unlinked: skipped.filter((person) => person.reason === "unlinked").length };
+      })
+      .filter((item) => item.people > 0 || item.unlinked > 0)
+      .sort((a, b) => a.time.localeCompare(b.time)),
+  );
 }
 
 /**

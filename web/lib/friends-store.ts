@@ -1,6 +1,7 @@
 import "server-only";
 import type { SenderType } from "./data";
 import { db } from "./db";
+import { callName } from "./payers";
 
 // Friends and who is in which group, for the actions and the automatic adding of new friends (auto/friends.ts).
 //
@@ -49,4 +50,35 @@ export function registerFriends(userId: number, names: readonly string[], sender
     ).map((row) => row.name),
   );
   return { added, joined: joinGroup(groupId, names.filter((name) => existing.has(name) && !members.has(name)).map((name) => existing.get(name)!)) };
+}
+
+/**
+ * A friend is called something else in KakaoTalk now. Who they are tied to (a student, somebody of the office's list)
+ * comes along, unless the new name is tied to another person, or a friend of the old name is still there. With another
+ * name in it ("홍길동 1234" to "김철수 1234") it may be somebody else now: then only when the user said it is the same person.
+ * Call it inside a transaction.
+ */
+export function renameFriend(id: number, to: string, same = false) {
+  const { name: from } = db.prepare("SELECT name FROM friends WHERE id = ?").get(id) as { name: string };
+  if (from === to) return;
+  const alone = db.prepare("SELECT 1 FROM friends WHERE name = ? AND id != ?").get(from, id) === undefined;
+  if (alone && (same || callName(from) === callName(to))) {
+    db.prepare("UPDATE student_links SET kakao_name = ?2 WHERE kakao_name = ?1 AND NOT EXISTS (SELECT 1 FROM student_links WHERE kakao_name = ?2)").run(from, to);
+    if (!db.prepare("SELECT 1 FROM office_links WHERE kakao_name = ? AND gone = 0").get(to)) {
+      const moved = db.prepare("SELECT 1 FROM office_links WHERE kakao_name = ? AND gone = 0").get(from);
+      if (moved) db.prepare("DELETE FROM office_links WHERE kakao_name = ?").run(to); // ties to an earlier friend of that name
+      db.prepare("UPDATE office_links SET kakao_name = ?2 WHERE kakao_name = ?1 AND gone = 0").run(from, to);
+    }
+    db.prepare("INSERT OR IGNORE INTO office_refused (row_id, kakao_name) SELECT row_id, ?2 FROM office_refused WHERE kakao_name = ?1").run(from, to);
+  }
+  db.prepare("UPDATE friends SET name = ? WHERE id = ?").run(to, id);
+}
+
+/** Two entries that turned out to be one friend: groups and memo go to the first one, the other is removed. Call it inside a transaction. */
+export function mergeFriend(id: number, other: number) {
+  for (const { group_id } of db.prepare("SELECT group_id FROM group_members WHERE friend_id = ?").all(other) as { group_id: number }[]) joinGroup(group_id, [id]);
+  const memoOf = (one: number) => (db.prepare("SELECT memo FROM friends WHERE id = ?").get(one) as { memo: string }).memo;
+  const memo = [...new Set([memoOf(id), memoOf(other)])].filter(Boolean).join(" / ").slice(0, 200);
+  db.prepare("UPDATE friends SET memo = ? WHERE id = ?").run(memo, id);
+  db.prepare("DELETE FROM friends WHERE id = ?").run(other);
 }

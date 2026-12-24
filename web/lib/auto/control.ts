@@ -24,7 +24,7 @@ export const setLooking = (value: boolean) => void (control.looking = value);
 export const isLooking = () => control.looking === true;
 
 /**
- * Somebody pressed "지금 확인": the friends are read although the PC is in use, until it is done or they stop it. Each
+ * Somebody pressed "지금 찾기": the friends are read although the PC is in use, until it is done or they stop it. Each
  * press has its own number, so a reading that is still stopping does not end the next one.
  */
 export const ask = () => void (control.asked = control.presses = (control.presses ?? 0) + 1);
@@ -32,7 +32,7 @@ export const endAsked = () => void (control.asked = 0);
 /** The press that is waiting or being worked on; 0: none. */
 export const askedNow = () => control.asked ?? 0;
 
-/** What "지금 확인" has come across so far, to be added without waiting for the end of the list. */
+/** What "지금 찾기" has come across so far, to be added without waiting for the end of the list. */
 export const setFound = (found: Found[]) => void (control.found = found);
 export const foundNow = () => control.found ?? [];
 

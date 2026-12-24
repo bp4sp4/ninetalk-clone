@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { koreanDate, RULE_INFO, withObject } from "@/lib/auto/rules";
 import type { AutoStatus } from "@/lib/auto/status";
@@ -26,6 +27,7 @@ const seenRuns = (): string[] => {
 
 /** On every page: what is about to go out by itself (with a way to stop it), and what needs a person. */
 export function AutoBanner() {
+  const pathname = usePathname();
   const [status, setStatus] = useState<AutoStatus | null>(null);
   const [round, setRound] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -88,9 +90,11 @@ export function AutoBanner() {
           <span className="mr-auto">
             {koreanDate(run.date)} {RULE_INFO[run.kind].label}: {run.note}
           </span>
-          <Link href="/auto" className="btn bg-surface">
-            확인하기
-          </Link>
+          {pathname !== "/auto" && (
+            <Link href="/auto" className="btn bg-surface">
+              자동발송 보기
+            </Link>
+          )}
           <button
             type="button"
             className="btn bg-surface"
