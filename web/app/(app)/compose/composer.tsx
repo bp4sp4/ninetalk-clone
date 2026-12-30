@@ -3,11 +3,14 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useConfirm } from "@/components/confirm-sheet";
 import { NoticeBar } from "@/components/notice-bar";
 import { useAction } from "@/components/use-action";
 import { createSendJob } from "@/lib/actions";
+import { savePhone } from "@/lib/auto-actions";
 import { attachmentProblem, attachmentsProblem, formatBytes, inSendOrder, isImageType, moved } from "@/lib/attachments";
 import type { Friend, Group, SenderType } from "@/lib/data";
+import { fillVia, type OfficeText } from "@/lib/leads";
 import { NAME_TOKEN, renderMessage } from "@/lib/message";
 import { callName } from "@/lib/payers";
 import { markSent, usePick } from "@/lib/pick";
@@ -37,19 +40,16 @@ const AD_FOOTER = "\n\n무료 수신거부: 이 채팅방에 '수신거부'라�
 type Attachment = { file: File; url: string | null };
 const isPhoto = (attachment: Attachment) => attachment.url !== null;
 
-export function Composer({ groups, friends }: { groups: Group[]; friends: Friend[] }) {
+/** The same for every receiver; filled in here, because the server only knows {이름}. */
+const SENDER_TOKENS = ["{담당자}", "{담당자번호}"] as const;
+
+export function Composer({ groups, friends, officeTexts, vias, common }: { groups: Group[]; friends: Friend[]; /** Texts the office keeps for all staff. */ officeTexts: OfficeText[]; /** KakaoTalk name -> where that person came from. */ vias: ReadonlyMap<string, string>; common: Partial<Record<string, string>> }) {
   const { pending, notice, setNotice, run } = useAction();
   const router = useRouter();
 
   const [groupIds, setGroupIds] = useState<Set<number>>(new Set());
   const [extraIds, setExtraIds] = useState<Set<number>>(new Set());
   const [friendQuery, setFriendQuery] = useState("");
-  // Sent here from 가망·그룹 with these people: they are the receivers, nobody ticked here before.
-  usePick((pick) => {
-    setGroupIds(new Set(pick.groupId === null ? [] : [pick.groupId]));
-    setExtraIds(new Set(pick.groupId === null ? pick.friends.map((friend) => friend.id) : []));
-  });
-
   const [tab, setTab] = useState<SenderType>("Honorific");
   const [honorific, setHonorific] = useState("");
   const [talkdown, setTalkdown] = useState("");
@@ -85,9 +85,14 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
     () => friends.filter((friend) => extraIds.has(friend.id) || friend.groupIds.some((id) => groupIds.has(id))),
     [friends, groupIds, extraIds],
   );
+  const isOfficeText = (text: string) => officeTexts.some((item) => item.text === text);
+  const fillSender = (text: string) => SENDER_TOKENS.reduce((filled, token) => (common[token] ? filled.replaceAll(token, common[token]) : filled), text);
+  /** Without a value nobody may get the token itself. */
+  const open = SENDER_TOKENS.filter((token) => !common[token] && `${honorific}${talkdown}`.includes(token));
+  const [phone, setPhone] = useState("");
   const talkdownCount = recipients.filter((friend) => friend.senderType === "TalkDown").length;
   const preview = recipients.find((friend) => friend.id === previewId) ?? recipients[0] ?? null;
-  const previewText = preview ? renderMessage(callName(preview.name), preview.senderType, honorific, talkdown) : "";
+  const previewText = preview ? fillVia(renderMessage(callName(preview.name), preview.senderType, fillSender(honorific), fillSender(talkdown)), vias.get(preview.name) ?? null) : "";
 
   const searchResults = useMemo(() => {
     const q = friendQuery.trim().toLowerCase();
@@ -96,6 +101,27 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
   }, [friends, friendQuery]);
 
   const currentText = tab === "Honorific" ? honorific : talkdown;
+  const loadOffice = async (text: string) => {
+    if (currentText.trim() && !isOfficeText(currentText) && !(await ask({ title: "문구를 바꿀까요?", body: "쓰고 있던 문구가 사라집니다.", yes: "바꾸기" }))) return;
+    setCurrentText(text);
+  };
+  const { ask, sheet } = useConfirm();
+  // Sent here from another page with these people: they are the receivers, nobody ticked here before.
+  usePick("/compose", async (pick) => {
+    if (pending) return setNotice({ tone: "error", text: "발송 요청을 만드는 중이라 받는 사람을 바꾸지 않았습니다. 끝난 뒤 오피스에서 다시 눌러 주세요." });
+    if (pick.text !== undefined) {
+      const own = (honorific.trim() && !isOfficeText(honorific)) || talkdown.trim() || attachments.length > 0;
+      if (own && !(await ask({ title: "문구를 바꿀까요?", body: "이 화면에서 쓰던 문구와 붙여 둔 파일은 사라집니다.", yes: "바꾸기" }))) return;
+      setTab("Honorific");
+      setHonorific(pick.text);
+      setTalkdown(""); // else 반말 friends would get the old one
+      attachments.forEach(revoke);
+      setAttachments([]);
+      setImageFirst(false);
+    }
+    setGroupIds(new Set(pick.groupId === null ? [] : [pick.groupId]));
+    setExtraIds(new Set(pick.groupId === null ? pick.friends.map((friend) => friend.id) : []));
+  });
   const setCurrentText = tab === "Honorific" ? setHonorific : setTalkdown;
 
   const insertAtCursor = (snippet: string) => {
@@ -142,8 +168,8 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
 
   const submit = () => {
     const form = new FormData();
-    form.set("honorific", honorific);
-    form.set("talkdown", talkdown);
+    form.set("honorific", fillSender(honorific));
+    form.set("talkdown", fillSender(talkdown));
     form.set("speedPreset", speedPreset);
     if (speedPreset === "custom") {
       form.set("intervalMs", String(customInterval));
@@ -180,10 +206,11 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
     return customSettingError(custom) ? null : custom;
   })();
 
-  const canSubmit = recipients.length > 0 && (honorific.trim() || attachments.length > 0) && speedSetting !== null && !pending;
+  const canSubmit = recipients.length > 0 && (honorific.trim() || attachments.length > 0) && speedSetting !== null && open.length === 0 && !pending;
 
   return (
     <div>
+      {sheet}
       <NoticeBar notice={notice} onClose={() => setNotice(null)} />
       {submitted && notice?.tone === "ok" && (
         <p className="-mt-2 mb-4 text-sm">
@@ -287,6 +314,16 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
               </div>
             </div>
 
+            {officeTexts.length > 0 && (
+              <div className="mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="오피스 문구">
+                <span className="mr-1 text-sm text-muted">오피스 문구</span>
+                {officeTexts.map((item) => (
+                  <button key={item.id} type="button" className="chip" disabled={pending} onClick={() => loadOffice(item.text)}>
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <textarea
               ref={textareaRef}
               className="input min-h-44 leading-relaxed"
@@ -308,6 +345,24 @@ export function Composer({ groups, friends }: { groups: Group[]; friends: Friend
               </button>
               <span className="ml-auto text-xs text-muted">{currentText.length} / 2000</span>
             </div>
+            {open.includes("{담당자번호}") && (
+              <form
+                className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl bg-warn-soft p-3.5"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  run(() => savePhone(phone));
+                }}
+              >
+                <label className="mr-auto text-[15px] text-warn" htmlFor="sender-phone">
+                  문구에 넣을 내 전화번호를 적어 주세요. 한 번만 적으면 돼요.
+                </label>
+                <input id="sender-phone" className="input w-44 bg-surface" inputMode="tel" placeholder="010-1234-5678" value={phone} onChange={(event) => setPhone(event.target.value)} />
+                <button type="submit" className="btn btn-primary" disabled={pending || !phone.trim()}>
+                  저장
+                </button>
+              </form>
+            )}
+            {open.includes("{담당자}") && <p className="mt-3 rounded-2xl bg-warn-soft p-3.5 text-[15px] text-warn">{"{담당자}"} 자리에 내 이름을 직접 적어 주세요.</p>}
             <p className="mt-3 text-xs text-muted">
               광고·홍보 메시지라면 받는 분의 사전 동의가 있어야 하고, 맨 앞에 (광고) 표기와 수신거부 방법을 넣어야 합니다(정보통신망법 제50조).
             </p>

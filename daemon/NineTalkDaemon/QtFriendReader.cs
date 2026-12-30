@@ -18,7 +18,7 @@ static class QtFriendReader
 
     static readonly string[] FriendTab = { "친구", "Friends" }, ChatTab = { "채팅", "Chats" }, MoreTab = { "더보기", "More" };
 
-    public static async Task<ReadSummary> ReadAsync(QtKakao kakao, Action<FriendName> onName, CancellationToken ct, Action<string> log)
+    public static async Task<ReadSummary> ReadAsync(QtKakao kakao, Action<FriendName> onName, BottomUp? bottomUp, CancellationToken ct, Action<string> log)
     {
         kakao = await kakao.OpenAsync(log, ct);
         if (Native.IsZoomed(kakao.Main)) throw new InvalidOperationException("카카오톡 창이 최대화되어 있어 읽지 못합니다. 원래 크기로 줄인 뒤 다시 시도해 주세요.");
@@ -37,7 +37,7 @@ static class QtFriendReader
                 back = SelectedTab(kakao);
                 await OpenFriendTabAsync(kakao, ct);
             }
-            return await new Reader(kakao, onName, ct, log).ReadAsync();
+            return await new Reader(kakao, onName, bottomUp, ct, log).ReadAsync();
         }
         catch (Exception ex) when (ex is ElementNotAvailableException or System.Runtime.InteropServices.COMException)
         {
@@ -136,7 +136,7 @@ static class QtFriendReader
 
     // ---- walking down the list ---------------------------------------------
 
-    sealed class Reader(QtKakao kakao, Action<FriendName> onName, CancellationToken ct, Action<string> log)
+    sealed class Reader(QtKakao kakao, Action<FriendName> onName, BottomUp? bottomUp, CancellationToken ct, Action<string> log)
     {
         static readonly Condition RowKinds = new OrCondition(
             new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
@@ -161,9 +161,25 @@ static class QtFriendReader
             double perUnit = 0; // pixels one unit of wheel moves the list: differs per PC, measured on the first step
             double reach = 1;
             int ends = 0, lost = 0, pages = 1;
+            bool fromBottom = bottomUp is not null;
             for (; pages < MaxPages && !walk.Past; pages++)
             {
                 ct.ThrowIfCancellationRequested();
+                if (fromBottom && walk.Expected is int shown)
+                {
+                    fromBottom = false;
+                    if (walk.Missing && shown > bottomUp!.MoreThan)
+                    {
+                        bottomUp.Shown(shown);
+                        if (await FromBottomAsync(walk, shown) is ReadSummary up) return up;
+                        log("아래부터 읽지 못해 위에서부터 다시 읽음");
+                        bottomUp.Restart();
+                        walk = new QtFriendWalk(onName, log, gap);
+                        rows = await ToTopAsync();
+                        if (rows.Count == 0) throw Changed();
+                        walk.Start(rows);
+                    }
+                }
                 // So far that the last two rows are still there on the next look.
                 int want = Math.Max(3 * gap, rows[^1].Top - rows[^1].Height * 3 / 2);
                 bool first = perUnit <= 0;
@@ -229,8 +245,82 @@ static class QtFriendReader
             return walk.Summary;
         }
 
-        /// <summary>Scrolls up until the list stops moving.</summary>
-        async Task<List<QtRow>> ToTopAsync()
+        /// <summary>
+        /// From the end of the list up to the friends the walk down has read, by their number. Null as soon as anything
+        /// is not as expected (another section under the friends, looks that do not fit together).
+        /// </summary>
+        async Task<ReadSummary?> FromBottomAsync(QtFriendWalk walk, int shown)
+        {
+            int left = shown - walk.Total - walk.Unreadable, read = 0, unreadable = 0;
+            var rows = await ToEndAsync(-30_000);
+            if (rows.Count == 0) throw Changed();
+            int? doneTop = null; // the top of the last row taken
+            double perUnit = 0;
+            for (int pages = 1, still = 0; pages < MaxPages; pages++)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!QtRows.Whole(rows, gap)) return null;
+                foreach (var row in rows.Reverse<QtRow>())
+                {
+                    if (left == 0) break;
+                    if (doneTop is int done)
+                    {
+                        if (row.Top >= done - row.Height / 2) continue;
+                        if (done - row.Bottom > gap) return null;
+                    }
+                    if (!row.IsFriend) return null;
+                    doneTop = row.Top;
+                    left--;
+                    var name = QtFriendWalk.NameOf(row.Text);
+                    if (name.Length == 0) unreadable++;
+                    else
+                    {
+                        read++;
+                        onName(new FriendName(name, false));
+                    }
+                }
+                if (left == 0)
+                {
+                    log($"읽은 친구 {walk.Total + read}명 / 카카오톡 표시 {shown}명, 아래부터 화면 {pages}번");
+                    return new ReadSummary(walk.Total + read, shown, walk.Unreadable + unreadable, 0);
+                }
+
+                // So far that the first two rows are still there on the next look.
+                int want = Math.Max(3 * gap, view.Height - rows[0].Bottom - rows[0].Height * 5 / 2);
+                bool first = perUnit <= 0;
+                int wheel = first ? FirstWheel : (int)Math.Clamp(want / perUnit, LeastWheel, MostWheel);
+                double asked = wheel * perUnit;
+                kakao.Wheel(Middle, wheel);
+                await Task.Delay(GlideMs, ct);
+                kakao.Nudge();
+                var next = Look();
+                var shift = QtRows.Shift(rows, next, (int)asked);
+                if (first || shift is null || !QtRows.Whole(next, gap) || shift < 0.94 * asked)
+                {
+                    next = await SettledAsync();
+                    shift = QtRows.Shift(rows, next, (int)asked);
+                }
+                if (next.Count == 0) throw Changed();
+                if (shift is not int moved || moved < -QtRows.Near) return null;
+                if (moved <= QtRows.Near)
+                {
+                    // The wheel was missed while KakaoTalk was busy; at the top there would be nothing left to read.
+                    if (++still >= 4) return null;
+                    await Task.Delay(300, ct);
+                    continue;
+                }
+                still = 0;
+                if (first) perUnit = moved / (double)wheel;
+                doneTop += moved;
+                rows = next;
+            }
+            return null;
+        }
+
+        Task<List<QtRow>> ToTopAsync() => ToEndAsync(30_000);
+
+        /// <summary>Scrolls up (or down, when negative) until the list stops moving.</summary>
+        async Task<List<QtRow>> ToEndAsync(int wheel)
         {
             kakao.Nudge();
             var rows = await SettledAsync();
@@ -242,7 +332,7 @@ static class QtFriendReader
             }
             for (int i = 0; rows.Count > 0 && i < 60; i++)
             {
-                kakao.Wheel(Middle, 30_000);
+                kakao.Wheel(Middle, wheel);
                 await Task.Delay(GlideMs, ct);
                 var next = await SettledAsync();
                 if (next.SequenceEqual(rows)) return next;

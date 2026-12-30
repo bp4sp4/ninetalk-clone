@@ -74,11 +74,14 @@ function startSendJob({ job_id, recipients, interval_ms, split_send_count, send_
   }, 600);
 }
 
-function startSync(keyword) {
-  state = { status: "GetKaoFriends", syncCount: 0, rowIndex: 0, timer: null, result: [], summary: null, lastError: null };
+// moreThan: with more friends than that, the end of the list first, and how many friends there are is known from the start, like the Windows program.
+function startSync(keyword, moreThan) {
+  const fromBottom = ROWS.length > moreThan;
+  state = { status: "GetKaoFriends", syncCount: 0, rowIndex: 0, timer: null, result: [], summary: null, lastError: null, shown: fromBottom ? ROWS.length : null };
+  const order = fromBottom ? ROWS.toReversed() : ROWS;
   state.timer = setInterval(() => {
     // Reads a few rows per tick, like scrolling the friend list. Start-search filters what was read, as the real daemon does.
-    const next = ROWS.slice(state.rowIndex, state.rowIndex + 4);
+    const next = order.slice(state.rowIndex, state.rowIndex + 4);
     state.rowIndex += next.length;
     state.result.push(...next.filter((row) => row.name && (!keyword || row.name.includes(keyword))));
     state.syncCount = state.result.length;
@@ -186,7 +189,7 @@ createServer(async (req, res) => {
       return setTimeout(() => process.exit(0), 50);
     }
     if (req.method === "POST" && pathname === "/friends/synchronize") {
-      const { mode, option, texts } = await readJson(req);
+      const { mode, option, texts, moreThan } = await readJson(req);
       if (mode === "Stop") {
         finishSync({ checking: undefined });
         return send(res, origin, 202, { ok: true });
@@ -199,7 +202,7 @@ createServer(async (req, res) => {
       if (mode !== "Start-all" && mode !== "Start-search") return send(res, origin, 400, { ok: false, error: "unknown mode" });
       // (also refuses while a send job runs: status is SendMessage then)
       if (state.status !== "Ready") return send(res, origin, 409, { ok: false, status: state.status });
-      startSync(mode === "Start-search" ? String(option ?? "").trim() : "");
+      startSync(mode === "Start-search" ? String(option ?? "").trim() : "", moreThan);
       return send(res, origin, 202, { ok: true });
     }
     if (req.method === "GET" && pathname === "/friends") {
@@ -211,6 +214,9 @@ createServer(async (req, res) => {
         // Optional fields; null / 0 when the read was stopped or failed before the end, like the real daemon.
         kakao_friend_count: state.summary?.expected ?? null,
         unreadable_count: state.summary?.unreadable ?? 0,
+        shown_count: state.shown ?? null,
+        // MOCK_DAEMON_CHECK=1: names are looked up after the reading; until then they may be misread.
+        unchecked_count: CHECKS && !state.summary ? state.result.length : 0,
         // MOCK_DAEMON_OCR=poor: like a Windows PC where the good text recognizer did not start.
         ocr_precise: process.env.MOCK_DAEMON_OCR !== "poor",
       });

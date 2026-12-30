@@ -16,6 +16,7 @@ sealed class FriendSync
     ReadSummary? summary;
     string? lastError;
     bool exact;
+    int? shown;
     int? checkedCount;
     /// <summary>How many people of a <see cref="Search"/> were looked up; null when the list is read.</summary>
     int? searched;
@@ -42,6 +43,9 @@ sealed class FriendSync
     /// <summary>The last read got the names as text (the new KakaoTalk), not by recognizing pictures.</summary>
     public bool Exact { get { lock (gate) return exact; } }
 
+    /// <summary>KakaoTalk's own number of friends, known early in a read from the bottom; null until then.</summary>
+    public int? Shown { get { lock (gate) return shown; } }
+
     /// <summary>notChecked: names not looked up in KakaoTalk's search (the reading or the check was cut short).</summary>
     public (List<FriendName> friends, ReadSummary? summary, int notChecked) Result()
     {
@@ -49,8 +53,9 @@ sealed class FriendSync
     }
 
     /// <summary>Starts a read. Returns null when started, otherwise the status that prevents it.</summary>
+    /// <param name="moreThan">When there are more friends than this now, the list is read from its end upwards, for a caller that stops as soon as it has the new ones.</param>
     /// <param name="find">Not the list: these people are looked up in KakaoTalk's search, each by several texts until one finds somebody.</param>
-    public string? TryStart(string keyword, IReadOnlyCollection<string> known, IReadOnlyList<List<string>>? find = null)
+    public string? TryStart(string keyword, IReadOnlyCollection<string> known, IReadOnlyList<List<string>>? find = null, int? moreThan = null)
     {
         lock (Starting)
         lock (gate)
@@ -67,10 +72,11 @@ sealed class FriendSync
             summary = null;
             lastError = null;
             checkedCount = null;
+            shown = null;
             searched = find is null ? null : 0;
             exact = qt is not null;
             var knownNames = known.Where(n => !string.IsNullOrWhiteSpace(n)).ToHashSet(StringComparer.Ordinal);
-            _ = Task.Run(() => Run(kakao, qt, keyword, knownNames, find, cts));
+            _ = Task.Run(() => Run(kakao, qt, keyword, knownNames, find, moreThan, cts));
             return null;
         }
     }
@@ -82,7 +88,7 @@ sealed class FriendSync
 
     static string Plain(string name) => string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
 
-    async Task Run(KakaoWindow? kakao, QtKakao? qt, string keyword, IReadOnlySet<string> known, IReadOnlyList<List<string>>? find, CancellationTokenSource cts)
+    async Task Run(KakaoWindow? kakao, QtKakao? qt, string keyword, IReadOnlySet<string> known, IReadOnlyList<List<string>>? find, int? moreThan, CancellationTokenSource cts)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
         using var file = new StreamWriter(LogPath, append: false) { AutoFlush = true };
@@ -111,9 +117,12 @@ sealed class FriendSync
                 if (keyword.Length > 0 && !(friend.Guess?.Candidates ?? new[] { friend.Name }).Any(name => Plain(name).Contains(Plain(keyword), StringComparison.OrdinalIgnoreCase))) return;
                 lock (gate) { result.Add(friend); count = result.Count; }
             }
+            var bottomUp = moreThan is int before ? new BottomUp(before,
+                number => { lock (gate) shown = number; },
+                () => { lock (gate) { result.Clear(); (count, shown) = (0, null); } }) : null;
             var done = find is not null ? await FindAsync(find) : qt is not null
-                ? await QtFriendReader.ReadAsync(qt, Add, cts.Token, Write)
-                : await FriendListReader.ReadAsync(kakao!, Add, CheckAsync, cts.Token, Write);
+                ? await QtFriendReader.ReadAsync(qt, Add, bottomUp, cts.Token, Write)
+                : await FriendListReader.ReadAsync(kakao!, Add, CheckAsync, bottomUp, cts.Token, Write);
 
             async Task<ReadSummary> FindAsync(IReadOnlyList<List<string>> people)
             {
@@ -187,7 +196,7 @@ sealed class FriendSync
             }
             lock (gate) summary = done;
             Write($"친구 {count}명 읽음, {clock.Elapsed.TotalSeconds:F0}초 걸림");
-            if (done.Unreadable > 0 || done.Expected is int shown && done.Read + done.Unreadable < shown)
+            if (done.Unreadable > 0 || done.Expected is int heading && done.Read + done.Unreadable < heading)
                 ErrorLog.Add("친구 불러오기", $"읽은 친구 {done.Read}명, 카카오톡 표시 {done.Expected?.ToString() ?? "?"}명, 못 읽은 행 {done.Unreadable}개 (자세한 것은 last-sync.log)");
         }
         catch (OperationCanceledException)
@@ -207,3 +216,10 @@ sealed class FriendSync
         }
     }
 }
+
+/// <summary>
+/// Reads the friends from the end of the list upwards, after the look at its top that shows how many there are. Only when
+/// they are more than MoreThan: else nobody new is waited for (or the number was misread), and the list is read from the top.
+/// Shown: called with that number. Restart: it did not work out, what was read is dropped and the list is read from the top.
+/// </summary>
+sealed record BottomUp(int MoreThan, Action<int> Shown, Action Restart);

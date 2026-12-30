@@ -9,6 +9,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
 const license = require("./license");
+const link = require("./link");
 const update = require("./update");
 
 const HOST = "127.0.0.1";
@@ -660,11 +661,17 @@ async function main() {
     app.quit();
     return;
   }
-  app.on("second-instance", () => {
-    if (license.focusWindow() || !mainWindow) return; // the token or lock window, when it is up
+  const showWindow = () => {
+    if (!app.isReady() || license.focusWindow() || !mainWindow) return; // the token or lock window, when it is up
     if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
     mainWindow.focus();
+  };
+  app.on("second-instance", (_event, argv) => {
+    link.receive(argv);
+    showWindow();
   });
+  link.register(showWindow);
   app.on("window-all-closed", () => app.quit());
   // Hold the quit until children have stopped (the PC program needs a moment to exit normally).
   let stopped = false;
@@ -696,6 +703,7 @@ async function main() {
   }
 
   license.init({ iconPath: path.join(__dirname, "icons", "icon.png"), log, logError });
+  link.init({ window: () => mainWindow, origin: APP_ORIGIN });
   runInstaller = update.init({ window: () => mainWindow, origin: APP_ORIGIN, closeApp: quitAfterCheck, log, logError });
   // While locking, the dashboard must not start a new send (the PC program would be stopped in the middle of it).
   // Both spellings of the PC program's address, in case the dashboard is built with 127.0.0.1.

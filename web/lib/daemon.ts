@@ -55,6 +55,8 @@ export type KakaoFriendList = {
   duplicate_friend_list?: string[];
   /** "친구 N" from KakaoTalk's friend tab header; null when unknown or the read did not finish. */
   kakao_friend_count?: number | null;
+  /** Windows, reading from the bottom: the same number while the list is still being read. */
+  shown_count?: number | null;
   /** Friend rows whose name could not be read (left out of friend_list). */
   unreadable_count?: number;
   /** Windows: names not looked up in KakaoTalk's search, because that was stopped or could not be done. */
@@ -136,9 +138,10 @@ async function call<T>(path: string, init?: RequestInit, timeoutMs = 4000): Prom
 
 export const getDaemonStatus = () => call<DaemonStatus>("/status", undefined, 3000);
 
-/** known: names already registered; the Windows PC program (0.1.17+) does not look them up in KakaoTalk's search again. */
-export const startFriendSync = (mode: Exclude<SyncMode, "Stop">, keyword?: string, known?: string[]) =>
-  call<{ ok: boolean }>("/friends/synchronize", { method: "POST", body: JSON.stringify({ mode, option: keyword, known }) });
+/** moreThan: with more friends than this now, the end of the list is read first (Windows; others read it all as ever).
+ * known: names already registered; the Windows PC program (0.1.17+) does not look them up in KakaoTalk's search again. */
+export const startFriendSync = (mode: Exclude<SyncMode, "Stop">, keyword?: string, known?: string[], moreThan?: number) =>
+  call<{ ok: boolean }>("/friends/synchronize", { method: "POST", body: JSON.stringify({ mode, option: keyword, known, moreThan }) });
 
 /** Looks people up in KakaoTalk's friend search, each by several texts until one finds somebody; getSyncedFriends() then has them. 400: cannot (Mac). */
 export const findFriends = (texts: string[][], known: string[]) => call<{ ok: boolean }>("/friends/synchronize", { method: "POST", body: JSON.stringify({ mode: "Find", texts, known }) });

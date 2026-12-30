@@ -1,4 +1,4 @@
-// Fake office (POST /api/hanpyeongtok/students, /leads, /license and /draft) for testing without the real one. Usage: npm run mock-office
+// Fake office (POST /api/hanpyeongtok/students, /leads, /memo, /license and /draft) for testing without the real one. Usage: npm run mock-office
 // Then start the web app with NINETALK_OFFICE_STUDENTS_URL=http://localhost:47380/api/hanpyeongtok/students and
 // NINETALK_OFFICE_TOKEN, NINETALK_OFFICE_DEVICE (see web/lib/office.ts).
 // Dates are relative to today, so every automatic notice has somebody to go to today.
@@ -58,13 +58,13 @@ const payersOf = (staff) => [...new Map(STUDENTS[staff].map((c) => [c.studentId,
 const attended = [[7, 1], [12, 2], [13, 1]];
 
 /** The 영업팀 workspace's "내 담당". The friends are those of mock-daemon. */
-const lead = (name, last4, rows, agreed = true, mid4 = "") => ({ name, last4, mid4, agreed, rows: rows.map(([id, kind, status, next = null]) => ({ id, kind, status, next })) });
+const lead = (name, last4, rows, agreed = true, mid4 = "") => ({ name, last4, mid4, agreed, rows: rows.map(([id, kind, status, next = null, round = 0, via]) => ({ id, kind, status, next, ...(round && { absent: { round, on: day(1 - round) } }), ...(via && { via }) })) });
 const LEADS = {
   staff1: [
-    lead("홍길동", "1234", [["h1", "hakjeom", "상담완료-높음", day(0)], ["c1", "cert", "결제대기"]]),
+    lead("홍길동", "1234", [["h1", "hakjeom", "상담완료-높음", day(0), 1, "당근"], ["c1", "cert", "결제대기"]]),
     lead("김민준", "5678", [["h2", "hakjeom", "상담대기", day(2)]]), // two friends have this name
-    lead("이서연", "", [["p1", "nationwide", "상담중"]]),
-    lead("박가망", "4321", [["h3", "hakjeom", "부재중/추후통화", day(-1)]], false),
+    lead("이서연", "", [["p1", "nationwide", "상담중", null, 2]]),
+    lead("박가망", "4321", [["h3", "hakjeom", "부재중/추후통화", day(-1), 1]], false),
     lead("최없음", "9999", [["h4", "hakjeom", "상담완료-중간"]], false),
     lead("새친구", "8888", [["h5", "hakjeom", "상담대기"]], true, "7777"), // POST /mock/friends to mock-daemon: "새친구7777/당근/고졸"
     // MOCK_OFFICE_PEOPLE=1400: a real staff member's list, saved in KakaoTalk with the middle number.
@@ -74,10 +74,12 @@ const LEADS = {
   staff2: [lead("타담당가망", "1111", [["h900", "hakjeom", "상담대기"]])],
 };
 
-let fail = null; // GET /mock?fail=500|garbage|slow|revoked|draft|payers|leads, /mock?stale=90 (minutes since the last sync)
+let fail = null; // GET /mock?fail=500|garbage|slow|revoked|draft|payers|leads|memo|texts|moved, /mock?stale=90 (minutes since the last sync)
 let stale = 3;
 let calls = 0;
 const drafts = [];
+const memos = []; // GET /mock shows them
+const TEXTS = [1, 2, 3].map((n) => ({ id: `absent${n}`, label: `부재 ${n}차`, text: `{이름}님, 안녕하세요. ${n === 1 ? "{대분류 통해서} 문의 주신 과정 " : ""}담당자 {담당자}입니다. (가짜 부재 ${n}차 문구)${n === 1 ? "\n☎ {담당자} {담당자번호}" : ""}` }));
 const MANAGERS = { staff1: 11, staff2: 12 };
 createServer((req, res) => {
   const url = new URL(req.url, "http://localhost");
@@ -85,9 +87,9 @@ createServer((req, res) => {
   if (url.pathname === "/mock") {
     if (url.searchParams.has("fail")) fail = url.searchParams.get("fail") || null;
     if (url.searchParams.has("stale")) stale = Number(url.searchParams.get("stale"));
-    return json(200, { calls, fail, stale, drafts });
+    return json(200, { calls, fail, stale, drafts, memos });
   }
-  if (!["students", "leads", "license", "draft"].some((name) => url.pathname === `/api/hanpyeongtok/${name}`)) return json(404, {});
+  if (!["students", "leads", "memo", "license", "draft"].some((name) => url.pathname === `/api/hanpyeongtok/${name}`)) return json(404, {});
   let body = "";
   req.on("data", (chunk) => (body += chunk));
   req.on("end", () => {
@@ -108,7 +110,16 @@ createServer((req, res) => {
       if (fail === "500") return json(500, { ok: false, message: "오피스가 담당 목록을 읽지 못했습니다. 잠시 뒤 다시 눌러 주세요." });
       if (fail === "garbage") return json(200, { ok: true, api: 1, user: { id: 1 }, people: [{ name: "홍길동" }] });
       if (fail === "slow") return;
-      return json(200, { ok: true, api: 1, user: { id: MANAGERS[staff] ?? 13, name: staff }, people: LEADS[staff] ?? [] });
+      return json(200, { ok: true, api: 1, user: { id: MANAGERS[staff] ?? 13, name: staff }, people: LEADS[staff] ?? [], ...(fail !== "texts" && { texts: TEXTS }) });
+    }
+    if (url.pathname.endsWith("/memo")) {
+      if (fail === "memo") return json(404, {}); // an office without it
+      if (fail === "500") return json(500, { ok: false, message: "오피스에 저장하지 못했습니다. 잠시 뒤 다시 눌러 주세요." });
+      const own = (LEADS[staff] ?? []).flatMap((person) => person.rows).filter((row) => rest.rows.includes(row.id));
+      if (own.length !== rest.rows.length || fail === "moved") return json(409, { ok: false, message: "이제 내 담당이 아닌 사람이 1명 있어 저장하지 않았습니다. 목록을 새로고침한 뒤 다시 해 주세요." });
+      memos.push(rest);
+      if (rest.contactDate) for (const row of own) row.next = rest.contactDate;
+      return json(200, { ok: true, count: rest.content ? own.length : 0, scheduled: rest.contactDate ? own.length : 0 });
     }
     calls++;
     if (fail === "500") return res.writeHead(500).end("<html>error</html>");

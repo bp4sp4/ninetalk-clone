@@ -12,7 +12,7 @@ namespace NineTalkDaemon;
 sealed class HttpServer : IDisposable
 {
     public const int Port = 47301;
-    public const string Version = "0.1.22";
+    public const string Version = "0.1.23";
 
     static readonly JsonSerializerOptions Json = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -139,6 +139,8 @@ sealed class HttpServer : IDisposable
                         // kakao_friend_count = "친구 N" in KakaoTalk, unreadable_count = rows whose name OCR missed.
                         kakao_friend_count = summary?.Expected,
                         unreadable_count = summary?.Unreadable ?? 0,
+                        // The same number while the list is still read, once its heading was seen (only when read from the bottom).
+                        shown_count = sync.Shown,
                         // Names not looked up in KakaoTalk's search, because that was stopped or could not be done.
                         unchecked_count = notChecked,
                         // False: the PaddleOCR model did not load, so names were read with Windows OCR and are often wrong.
@@ -177,7 +179,7 @@ sealed class HttpServer : IDisposable
             case "Start-all":
             case "Start-search":
                 var keyword = body.Mode == "Start-search" ? body.Option?.Trim() ?? "" : "";
-                var refused = sync.TryStart(keyword, body.Known ?? new List<string>());
+                var refused = sync.TryStart(keyword, body.Known ?? new List<string>(), moreThan: body.MoreThan);
                 if (refused is null) await Send(res, origin, 202, new { ok = true });
                 else await Send(res, origin, 409, new { ok = false, status = refused });
                 return;
@@ -332,5 +334,5 @@ sealed class HttpServer : IDisposable
     }
 
     /// <param name="Known">Names already registered: not looked up in KakaoTalk's search again (it takes 0.5~2 s a name).</param>
-    sealed record SyncRequest(string? Mode, string? Option, List<string>? Known, List<List<string>>? Texts);
+    sealed record SyncRequest(string? Mode, string? Option, List<string>? Known, List<List<string>>? Texts, int? MoreThan = null);
 }

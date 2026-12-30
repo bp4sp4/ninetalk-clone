@@ -81,6 +81,13 @@ static class FriendListReader
             scrollOn(notches);
         }
 
+        /// <summary>The number in the "친구 N" heading, once it was seen.</summary>
+        public int? Expected => expected;
+        /// <summary>How many rows of friends were gone through.</summary>
+        public int Rows => nextRow;
+        /// <summary>The last of them; null when its name could not be read.</summary>
+        public string? LastName { get; private set; }
+
         /// <summary>Returns false when there is nothing more to read (all rows read, or the list ended).</summary>
         public async Task<bool> AddPageAsync(Bitmap image)
         {
@@ -174,6 +181,7 @@ static class FriendListReader
             for (int i = 0; i < rows.Count; i++)
             {
                 var (name, readings) = names[i];
+                LastName = name?.Name;
                 var label = $"  #{rows[i].index + 1} y={rows[i].band.Top}:";
                 if (name is null) { unreadable++; log($"{label} 이름을 읽지 못함 {readings}"); continue; }
                 total++;
@@ -247,17 +255,19 @@ static class FriendListReader
     }
 
     /// <param name="then">Runs after the whole list was read, while the friend tab is still open.</param>
-    public static async Task<ReadSummary> ReadAsync(KakaoWindow kakao, Action<FriendName> onName, Func<ReadSummary, Task> then, CancellationToken ct, Action<string> log)
+    public static async Task<ReadSummary> ReadAsync(KakaoWindow kakao, Action<FriendName> onName, Func<ReadSummary, Task> then, BottomUp? bottomUp, CancellationToken ct, Action<string> log)
     {
         var debugDir = Environment.GetEnvironmentVariable("NINETALK_DEBUG_DIR");
         if (!string.IsNullOrEmpty(debugDir)) Directory.CreateDirectory(debugDir);
         var s = Native.GetDpiForWindow(kakao.Main) / 96.0;
         var sinceScroll = System.Diagnostics.Stopwatch.StartNew();
-        using var session = new ReadSession(s, onName, log, notches => { Wheel(kakao, -120 * notches); sinceScroll.Restart(); });
+        ReadSession NewSession() => new(s, onName, log, notches => { Wheel(kakao, -120 * notches); sinceScroll.Restart(); });
+        var session = NewSession();
+        bool fromBottom = bottomUp is not null;
         ReadSummary? summary = null;
-        await OnFriendTabAsync(kakao, async () =>
+        try { await OnFriendTabAsync(kakao, async () =>
         {
-            await ScrollToTopAsync(kakao, ct);
+            await ScrollToEndAsync(kakao, 120 * 10, ct);
 
             for (int pageNo = 0; pageNo < MaxPages; pageNo++)
             {
@@ -277,13 +287,133 @@ static class FriendListReader
                     more = await session.AddPageAsync(await CaptureStableAsync(kakao, ct));
                 }
                 if (!more) break;
+                if (fromBottom && session.Expected is int shown)
+                {
+                    fromBottom = false;
+                    if (session.Rows < shown && shown > bottomUp!.MoreThan && session.LastName is string above)
+                    {
+                        bottomUp.Shown(shown);
+                        if (await ReadUpAsync(kakao, s, shown - session.Rows, above, onName, ct, log) is ReadSummary up)
+                        {
+                            var top = session.Finish();
+                            summary = new ReadSummary(top.Read + up.Read, shown, top.Unreadable + up.Unreadable, top.Uncertain + up.Uncertain);
+                            await then(summary);
+                            return;
+                        }
+                        log("아래부터 읽지 못해 위에서부터 다시 읽음");
+                        bottomUp.Restart();
+                        session.Dispose();
+                        session = NewSession();
+                        await ScrollToEndAsync(kakao, 120 * 10, ct);
+                        continue;
+                    }
+                }
                 // The names were read meanwhile. Never less than 50 ms: that work may have held up KakaoTalk's own scrolling.
                 await Task.Delay(Math.Max(50, ScrollMs - (int)sinceScroll.ElapsedMilliseconds), ct);
             }
             summary = session.Finish();
             await then(summary);
-        }, ct);
+        }, ct); }
+        finally { session.Dispose(); }
         return summary!;
+    }
+
+    /// <summary>
+    /// Reads the last <paramref name="left"/> friends of the list, from its end upwards. Null as soon as anything is not
+    /// as expected (another section under the friends, captures that do not fit together, or the friend over them is not
+    /// <paramref name="above"/>: then the number of friends was misread).
+    /// </summary>
+    static async Task<ReadSummary?> ReadUpAsync(KakaoWindow kakao, double s, int left, string above, Action<FriendName> onName, CancellationToken ct, Action<string> log)
+    {
+        int S(int v) => (int)Math.Round(v * s);
+        await ScrollToEndAsync(kakao, -120 * 10, ct);
+        Page? prev = null;
+        int read = 0, unreadable = 0, uncertain = 0, still = 0, notches = MinNotches;
+        int? doneTop = null; // the top of the last row taken
+        double notchPx = NotchPx * s; // the most one notch has moved the list
+        bool measured = false;
+        var sinceScroll = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            for (int pageNo = 0; pageNo < MaxPages; pageNo++)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!kakao.Ready || !kakao.FriendTabSelected)
+                    throw new InvalidOperationException("읽는 도중 카카오톡 화면이 바뀌었습니다 (잠금/탭 이동).");
+                var page = Analyze(await CaptureStableAsync(kakao, ct), s);
+                if (prev is not null)
+                {
+                    // The list came down: what was at y is at y + shift now.
+                    var shift = FindShift(page, prev);
+                    if (shift is null or 0)
+                    {
+                        page.Image.Dispose();
+                        if (shift is null || ++still >= 9) return null;
+                        // The wheel may be late, or missed while KakaoTalk was busy.
+                        if (still % 3 == 0) Wheel(kakao, 120 * notches);
+                        await Task.Delay(300, ct);
+                        continue;
+                    }
+                    if (still < 3) (notchPx, measured) = (Math.Max(notchPx, (double)shift.Value / notches), true);
+                    still = 0;
+                    doneTop += shift.Value;
+                    prev.Image.Dispose();
+                }
+                prev = page;
+
+                bool RowAt(int y) => HasAvatar(page, y) || NameBox(page, new Band(y, y + S(AvatarSize)), S(NameLeft)) is not null;
+                int top;
+                if (doneTop is int done) top = done - S(RowPitch);
+                else
+                {
+                    if (page.Avatars.Count == 0 || (await HeadersAsync(page)).Any()) return null;
+                    top = page.Avatars[^1].Top;
+                    // Pictures too light to be seen under the last one that is.
+                    while (top + S(RowPitch) + S(AvatarSize) <= page.Height && RowAt(top + S(RowPitch))) top += S(RowPitch);
+                }
+                var bands = new List<Band>();
+                for (; left >= 0 && top >= 0; top -= S(RowPitch)) // the last one is the friend over them
+                {
+                    // Snap to the picture, so rounding never adds up.
+                    var snapped = page.Avatars.FirstOrDefault(a => Math.Abs(a.Top - top) <= S(6));
+                    if (snapped is not null) top = snapped.Top;
+                    if (RowAt(top)) bands.Add(new Band(top, top + S(AvatarSize)));
+                    else if (left == 0) return null;
+                    else unreadable++;
+                    left--;
+                    doneTop = top;
+                }
+
+                if (left >= 0)
+                {
+                    // The list scrolls while the recognizer works.
+                    notches = measured ? Math.Clamp((int)((page.Height - Math.Max(S(MinOverlap), page.Height / 3)) / notchPx), MinNotches, MaxNotches) : MinNotches;
+                    Wheel(kakao, 120 * notches);
+                    sinceScroll.Restart();
+                }
+                var names = await ReadNamesAsync(page, bands, S(NameLeft));
+                if (left < 0)
+                {
+                    if (names[^1].name?.Name != above) return null;
+                    names.RemoveAt(names.Count - 1);
+                }
+                foreach (var (name, _) in names)
+                {
+                    if (name is null) { unreadable++; continue; }
+                    read++;
+                    if (name.Uncertain) uncertain++;
+                    onName(name);
+                }
+                if (left < 0)
+                {
+                    log($"아래부터 읽은 친구 {read}명, 화면 {pageNo + 1}번" + (unreadable > 0 ? $", 읽지 못한 행 {unreadable}개" : ""));
+                    return new ReadSummary(read, null, unreadable, uncertain);
+                }
+                await Task.Delay(Math.Max(50, ScrollMs - (int)sinceScroll.ElapsedMilliseconds), ct);
+            }
+            return null;
+        }
+        finally { prev?.Image.Dispose(); }
     }
 
     // ---- window operations -------------------------------------------------
@@ -304,12 +434,13 @@ static class FriendListReader
         Native.PostMessage(kakao.ContactList, Native.WM_MOUSEWHEEL, (IntPtr)(delta << 16), lp);
     }
 
-    static async Task ScrollToTopAsync(KakaoWindow kakao, CancellationToken ct)
+    /// <summary>Scrolls by this much wheel (up, or down when negative) until the list stops moving.</summary>
+    static async Task ScrollToEndAsync(KakaoWindow kakao, int delta, CancellationToken ct)
     {
         ulong[]? last = null;
         for (int i = 0; i < 200; i++)
         {
-            for (int n = 0; n < 5; n++) Wheel(kakao, 120 * 10);
+            for (int n = 0; n < 5; n++) Wheel(kakao, delta);
             await Task.Delay(120, ct);
             using var img = await CaptureStableAsync(kakao, ct);
             var hash = RowHashes(Pixels(img), img.Width, img.Height);

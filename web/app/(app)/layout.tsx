@@ -4,6 +4,7 @@ import { AutoBanner } from "@/components/auto-banner";
 import { BackButton } from "@/components/back-button";
 import { DaemonStatus } from "@/components/daemon-status";
 import { NavLinks } from "@/components/nav-links";
+import { OfficeLink } from "@/components/office-link";
 import { UpdateBanner } from "@/components/update-banner";
 import { WhatsNew } from "@/components/whats-new";
 import { requireUser } from "@/lib/auth";
@@ -83,6 +84,7 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
         <AutoBanner />
         <UpdateBanner />
         <BackButton />
+        <OfficeLink />
         {children}
       </main>
     </div>

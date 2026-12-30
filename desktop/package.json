@@ -1,6 +1,6 @@
 {
   "name": "hanpyeongsaengtok-desktop",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "productName": "한평생톡",
   "private": true,
   "description": "한평생톡 — 단체 카카오톡 발송 데스크톱 앱 (Next 대시보드 + PC 프로그램)",
@@ -26,11 +26,18 @@
     },
     "files": [
       "main.js",
+      "link.js",
       "license/**/*",
       "update/**/*",
       "package.json",
       "icons/**/*"
     ],
+    "protocols": {
+      "name": "한평생톡",
+      "schemes": [
+        "hanpyeongtok"
+      ]
+    },
     "win": {
       "target": "nsis",
       "icon": "icons/icon.ico"

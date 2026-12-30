@@ -1,7 +1,7 @@
 import "server-only";
 // The office's "내 담당" on this PC (table office_leads), and which KakaoTalk friend each one is (table office_links).
 import { db, getSetting, setSetting, transaction } from "./db";
-import { linkOf, matchLeads, parseLeads, type LeadList, type LeadMatch } from "./leads";
+import { linkOf, matchLeads, parseLeads, viaOf, type LeadList, type LeadMatch, type OfficeText } from "./leads";
 import { fetchLeads, OFFICE_ORIGIN, OfficeError, TOKEN_MARK } from "./office";
 
 export type StoredLeads = LeadList & { fetchedAt: number };
@@ -21,6 +21,9 @@ export function storedLeads(): StoredLeads | null {
 }
 /** Why the list may be an old one, or "". */
 export const leadsProblem = () => (store.ninetalkLeadsLoading ? "오피스가 아직 답하지 않았습니다. 잠시 뒤 ‘새로 불러오기’를 눌러 주세요." : (store.ninetalkLeadsProblem ?? ""));
+
+/** When the office was asked last, whether it answered or not. */
+export const leadsTriedAt = () => store.ninetalkLeadsTried ?? 0;
 
 /** Asks the office again; callers at the same time share one request. */
 export function refreshLeads(): Promise<void> {
@@ -59,11 +62,37 @@ export async function freshLeads(): Promise<StoredLeads | null> {
   return storedLeads();
 }
 
+const TEXTS_FRESH_MS = 60 * 60_000;
+/** The first time the writing page waits this long for them; later ones come with the next look at the page. */
+const TEXTS_WAIT_MS = 1_500;
+
+/** The texts the office keeps for all staff. They come with the list of people, which the writing pages do not need. */
+export async function officeTexts(): Promise<OfficeText[]> {
+  const stored = storedLeads();
+  if ((!stored || Math.abs(Date.now() - stored.fetchedAt) > TEXTS_FRESH_MS) && Math.abs(Date.now() - (store.ninetalkLeadsTried ?? 0)) > RETRY_MS) {
+    const loading = refreshLeads().catch(() => {});
+    if (!stored) await Promise.race([loading, new Promise((resolve) => setTimeout(resolve, TEXTS_WAIT_MS))]);
+  }
+  return (stored ?? storedLeads())?.texts ?? [];
+}
+
 /** office row id -> KakaoTalk friend name */
 export const leadLinks = () => new Map((db.prepare("SELECT row_id, kakao_name FROM office_links").all() as { row_id: string; kakao_name: string }[]).map((row) => [row.row_id, row.kakao_name]));
 
 /** Linked names whose friend was removed or renamed here since. */
 export const goneNames = () => new Set((db.prepare("SELECT DISTINCT kakao_name FROM office_links WHERE gone = 1").all() as { kakao_name: string }[]).map((row) => row.kakao_name));
+
+/** KakaoTalk name -> where that person came from, for the ones tied to one person of the list. */
+export function vias(): Map<string, string> {
+  const links = leadLinks();
+  const gone = goneNames();
+  const found = new Map<string, string | null>();
+  for (const lead of storedLeads()?.people ?? []) {
+    const name = linkOf(lead, links);
+    if (name && !gone.has(name)) found.set(name, found.has(name) ? null : viaOf(lead)); // two people: nobody knows which one
+  }
+  return new Map([...found].flatMap(([name, via]) => (via ? [[name, via] as const] : [])));
+}
 
 /** Who each person of the list is, after tying everybody whose name and number are a friend's. */
 export function linkSure(list: LeadList, friendNames: readonly string[]): (LeadMatch & { auto?: boolean })[] {

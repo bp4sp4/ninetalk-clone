@@ -10,6 +10,8 @@ export type Pick = {
   title: string;
   /** studentId: one of the students, whatever KakaoTalk name they have or will get. */
   friends: { id: number; name: string; studentId?: number }[];
+  /** What to write to them, chosen where they were. */
+  text?: string;
 };
 
 /** Long enough to open the next page; left unused any longer, they must not turn up in a later visit. */
@@ -19,17 +21,49 @@ const KEEP_MS = 20_000;
 let handed = false;
 let picked: { pick: Pick; at: number } | null = null;
 
+/** The page that writes, while it is shown. */
+let writing: { page: string; receive: (pick: Pick) => void } | null = null;
+
 export const putPick = (pick: Pick) => void (picked = { pick, at: Date.now() });
 
+/** For people who come from outside, when that page may be the one shown already. Returns whether it has them now; else it has to be opened. */
+export function handPick(pick: Pick, page: string): boolean {
+  if (writing?.page !== page) {
+    putPick(pick);
+    return false;
+  }
+  handed = true;
+  writing.receive(pick);
+  return true;
+}
+
 /** Hands over the people once. A page may stay alive in the background: it asks each time it is shown. */
-export function usePick(receive: (pick: Pick) => void | Promise<void>) {
+export function usePick(page: string, receive: (pick: Pick) => void | Promise<void>) {
   const received = useEffectEvent(receive);
   useEffect(() => {
+    const own = { page, receive: (pick: Pick) => void received(pick) };
+    writing = own;
     const waiting = picked;
     picked = null;
-    if (!waiting || Date.now() - waiting.at >= KEEP_MS) return;
-    handed = true;
-    received(waiting.pick);
+    if (waiting && Date.now() - waiting.at < KEEP_MS) {
+      handed = true;
+      received(waiting.pick);
+    }
+    return () => {
+      if (writing === own) writing = null;
+    };
+  }, [page]);
+}
+
+let looked: { name: string; at: number } | null = null;
+/** Who the 오피스 page should show when it opens: somebody who is not tied to a KakaoTalk friend yet. */
+export const putLook = (name: string) => void (looked = { name, at: Date.now() });
+export function useLook(show: (name: string) => void) {
+  const shown = useEffectEvent(show);
+  useEffect(() => {
+    const waiting = looked;
+    looked = null;
+    if (waiting && Date.now() - waiting.at < KEEP_MS) shown(waiting.name);
   }, []);
 }
 

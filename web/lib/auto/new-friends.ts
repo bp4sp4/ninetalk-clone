@@ -45,6 +45,19 @@ export function judge(read: readonly ReadFriend[], known: readonly string[], gro
   return { fresh, doubtful, tooMany: unknown > MOST_AT_ONCE || (unknown > 5 && unknown > read.length / 2) };
 }
 
+/** They share three letters in a row before any "/" (or a whole name of two), or the four digits of a number. */
+function isAlike(one: string, other: string): boolean {
+  const [a, b] = [one, other].map((name) => {
+    const letters = plain(name).split("/")[0].match(/[가-힣]{2,}/g) ?? [];
+    const parts = letters.flatMap((run) => (run.length < 3 ? [run] : Array.from({ length: run.length - 2 }, (_, at) => run.slice(at, at + 3))));
+    return new Set([...parts, ...(name.match(/\d{4}/g) ?? [])]);
+  });
+  return [...a].some((part) => b.has(part));
+}
+
+const isHangul = (name: string) => /^[가-힣]/.test(name);
+const head = (name: string) => name.match(/^[가-힣]{1,3}/)?.[0] ?? "";
+
 /** Names not known before (plain ones in `before`), each once, in the order they were read. */
 export function newNames(read: readonly ReadFriend[], before: ReadonlySet<string>): { name: string; uncertain: boolean }[] {
   const names = new Map<string, boolean>();
@@ -56,3 +69,23 @@ export function newNames(read: readonly ReadFriend[], before: ReadonlySet<string
 
 /** The list can be remembered as "the friends there are now". A row or two may be missed on the way. */
 export const isWhole = (read: number, unreadable: number, shown: number) => read > 0 && read + unreadable >= shown * 0.98;
+
+/**
+ * As many new names are read as KakaoTalk's own number went up by: the rest of the list holds nobody new, so it need not
+ * be read. before: names known at the start (plain); byHand: those of them registered here since the last full reading,
+ * who are some of the friends the number went up by. last: the names read lately.
+ * null also when it may be otherwise: somebody in the part that was read is gone (renamed, maybe), or the last row read is
+ * nobody known, so that these rows may not be friends at all.
+ */
+export function newOnes(read: readonly ReadFriend[], before: ReadonlySet<string>, byHand: ReadonlySet<string>, grown: number, last: readonly string[] = []): string[] | null {
+  const registered = new Set(read.map(({ name }) => plain(name)).filter((name) => byHand.has(name))).size;
+  const names = newNames(read, before).map(({ name }) => name);
+  if (names.length === 0 || names.length !== grown - registered) return null;
+  const end = read.at(-1)!.name;
+  if (!before.has(plain(end))) return null;
+  // KakaoTalk sorts by name. By the first letters only: how it sorts the rest is its own.
+  const now = new Set(read.map(({ name }) => plain(name)));
+  // Further up only one who may be a new name's: a name mostly changes in part ("홍길동" -> "홍길동1234/고졸").
+  const gone = (name: string) => (isHangul(name) && (!isHangul(end) || head(name) > head(end))) || names.some((one) => isAlike(one, name));
+  return last.some((name) => !now.has(plain(name)) && gone(name)) ? null : names;
+}

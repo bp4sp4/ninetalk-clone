@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchLeads, parseLeads, quickChecks, searchTexts, type Lead } from "../lib/leads.ts";
+import { absentOf, fillVia, matchLeads, parseLeads, quickChecks, searchTexts, viaOf, type Lead } from "../lib/leads.ts";
 
 let id = 0;
 const lead = (name: string, last4 = "", rowIds = [`h${++id}`], mid4 = ""): Lead => ({ name, last4, mid4, agreed: true, rows: rowIds.map((row) => ({ id: row, kind: "hakjeom", status: "상담대기", next: null })) });
@@ -120,4 +120,26 @@ test("half an answer is refused", () => {
   assert.equal(parseLeads({ ...body, people: [person, { name: "김철수" }] }), null);
   assert.equal(parseLeads({ ...body, people: [{ ...person, rows: [{ ...person.rows[0], kind: "other" }] }] }), null);
   assert.equal(parseLeads({ ...body, people: undefined }), null);
+});
+
+test("부재중: the latest round of a person, and nothing from an office that does not tell", () => {
+  const row = (rowId: string, absent?: unknown) => ({ id: rowId, kind: "hakjeom", status: "상담대기", next: null, absent });
+  const read = (...rows: unknown[]) => absentOf(parseLeads({ ok: true, api: 1, user: { id: 1, name: "담당" }, people: [{ name: "홍길동", rows }] })!.people[0]);
+  assert.deepEqual(read(row("h1", { round: 1, on: "2026-12-30" }), row("h2", { round: 2, on: "2027-01-02" })), { round: 2, on: "2027-01-02" });
+  assert.equal(read(row("h1")), null);
+  assert.equal(read(row("h1", { round: 4, on: "2026-12-30" })), null);
+  assert.equal(read(row("h1", { round: 1, on: "어제" })), null);
+});
+
+test("{대분류 통해서}: where they came from, or nothing at all", () => {
+  const text = "안녕하세요!\n{대분류 통해서} 문의 주신 담당자입니다.";
+  assert.equal(fillVia(text, "당근"), "안녕하세요!\n당근 통해서 문의 주신 담당자입니다.");
+  assert.equal(fillVia(text, null), "안녕하세요!\n문의 주신 담당자입니다.");
+  assert.equal(fillVia("{대분류 통해서}", "$&"), "$& 통해서");
+  const row = (rowId: string, more = {}) => ({ id: rowId, kind: "hakjeom", status: "상담대기", next: null, ...more });
+  const read = (...rows: unknown[]) => viaOf(parseLeads({ ok: true, api: 1, user: { id: 1, name: "담당" }, people: [{ name: "홍길동", rows }] })!.people[0]);
+  assert.equal(read(row("h1", { via: "당근" }), row("h2", { via: "네이버" })), "당근");
+  // The one that could not be reached is what the text is about.
+  assert.equal(read(row("h1", { via: "당근" }), row("h2", { via: "네이버", absent: { round: 1, on: "2026-12-30" } })), "네이버");
+  assert.equal(read(row("h1"), row("h2", { via: "네이버" })), null);
 });

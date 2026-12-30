@@ -7,13 +7,13 @@ import "server-only";
 // whoever of them was not registered was left out on purpose. Nobody is ever removed or renamed. When it is not certain
 // that a name is a new friend's (new-friends.ts), it is shown on the friends page for a person to decide.
 import { upsertLocalUser } from "../auth";
-import { DAEMON_STATE_LABELS, DaemonError, getDaemonStatus, getSyncedFriends, KAKAO_BLOCKING_STATES, startFriendSync, stopFriendSync, type KakaoFriendList } from "../daemon";
+import { DAEMON_STATE_LABELS, DaemonError, findFriends, getDaemonStatus, getSyncedFriends, KAKAO_BLOCKING_STATES, startFriendSync, stopFriendSync, type KakaoFriendList } from "../daemon";
 import { db, getSetting, setSetting, transaction } from "../db";
 import { registerFriends } from "../friends-store";
 import { findPayer } from "../payers";
 import { currentSnapshot } from "../students";
 import { askedNow, awaySeconds, endAsked, foundNow, isLooking, isPaused, setFound, setReading } from "./control";
-import { isWhole, judge, newNames, plain } from "./new-friends";
+import { isWhole, judge, newNames, newOnes, plain } from "./new-friends";
 import { runsWith } from "./store";
 
 const TICK_MS = 5000;
@@ -169,11 +169,52 @@ async function check(asked: number) {
   }
 }
 
+/** Only the end of the list was read: all the new friends were there. */
+type Reading = KakaoFriendList & { part?: boolean };
+
+/**
+ * New names from the end of the list, as many as KakaoTalk's number went up by. The old KakaoTalk's are read off the
+ * screen and one may be a known name misread: they are looked up in its search first. null: not (all) of them are there.
+ */
+async function sure(names: string[], enough: (list: KakaoFriendList) => boolean, list: KakaoFriendList, known: string[], goesOn: () => boolean): Promise<Reading | null> {
+  const total = { kakao_friend_count: list.shown_count, part: true };
+  if (!list.unchecked_count) return { ...list, ...total };
+  try {
+    await findFriends(names.map((name) => [name]), known);
+  } catch (error) {
+    if (!(error instanceof DaemonError && error.refused)) await stop();
+    return null;
+  }
+  for (let silent = 0; silent < LOST_POLLS; ) {
+    await sleep(POLL_MS);
+    if (!goesOn()) {
+      await stop();
+      return null;
+    }
+    const status = await getDaemonStatus().catch(() => null);
+    if (status === null) silent++;
+    else if (status.status !== "GetKaoFriends") {
+      const found = status.status === "Ready" && !status.last_error ? await getSyncedFriends().catch(() => null) : null;
+      // Those of them known already were counted in the first list only.
+      const all = found && { ...found, friend_list: [...found.friend_list, ...list.friend_list.filter(({ name }) => !names.includes(name))] };
+      return all && !found.unchecked_count && enough(all) ? { ...all, ...total } : null;
+    }
+  }
+  return null;
+}
+
 /** The friends KakaoTalk shows now; null when the reading was refused, stopped or failed. */
-async function read(since: number, known: string[], asked: number): Promise<KakaoFriendList | null> {
+async function read(since: number, known: string[], asked: number, whole = false): Promise<Reading | null> {
+  const watch = getFriendWatch();
+  // Somebody waits for it: from the bottom up, and no further than needed.
+  const short = asked > 0 && watch.ready && !whole;
+  const seen = new Set([...seenNames(), ...watch.doubtful].map(plain));
+  const byHand = new Set(registeredNames(upsertLocalUser()).map(plain).filter((name) => !seen.has(name)));
+  const last = lastNames().map(([name]) => name);
+  const ones = (list: KakaoFriendList) => (list.shown_count && list.shown_count > watch.total ? newOnes(list.friend_list, before, byHand, list.shown_count - watch.total, last) : null);
   try {
     // Names it knows need not be looked up in KakaoTalk again (Windows): that is what takes long.
-    await startFriendSync("Start-all", undefined, [...new Set(known)]);
+    await startFriendSync("Start-all", undefined, [...new Set(known)], short ? watch.total : undefined);
   } catch (error) {
     // No clear answer: it may have started all the same. When it is refused, what runs there is somebody else's.
     if (!(error instanceof DaemonError && error.refused)) await stop();
@@ -199,6 +240,13 @@ async function read(since: number, known: string[], asked: number): Promise<Kaka
         const soFar = await getSyncedFriends().catch(() => null);
         const added = new Set(registeredNames(upsertLocalUser()));
         if (soFar) setFound(newNames(soFar.friend_list, before).filter(({ name }) => !added.has(name)));
+        const names = short && soFar && typeof status.current_check_cnt !== "number" ? ones(soFar) : null;
+        if (soFar && names) {
+          await stop();
+          const found = await sure(names, (list) => ones({ ...list, shown_count: soFar.shown_count }) !== null, soFar, known, () => mayRead(since, asked));
+          if (found) return found;
+          return mayRead(since, asked) ? read(since, known, asked, true) : null;
+        }
       }
       // The list is read and its names are being looked up now, which can take half an hour. To remember who is there,
       // the names as they were read will do: they are read the same way next time.
@@ -229,7 +277,7 @@ const registeredNames = (userId: number) => (db.prepare("SELECT name FROM friend
 const seenNames = () => (db.prepare("SELECT name FROM seen_friends").all() as { name: string }[]).map((row) => row.name);
 
 /** Remembers the friends (the first time), or registers the new ones. */
-function take(userId: number, watch: FriendWatch, result: KakaoFriendList) {
+function take(userId: number, watch: FriendWatch, result: Reading) {
   const friends = result.friend_list;
   const total = result.kakao_friend_count ?? null;
   const now = Date.now();
@@ -260,7 +308,7 @@ function take(userId: number, watch: FriendWatch, result: KakaoFriendList) {
   /** Names that were not looked up in KakaoTalk may be misread. */
   const unchecked = (result.unchecked_count ?? 0) > 0;
   const payers = currentSnapshot()?.payers ?? [];
-  const { fresh, doubtful, tooMany } = judge(friends, [...registered, ...seen, ...watch.doubtful], grown, (name) => unchecked || ["number", "misread"].includes(findPayer(name, payers)?.how ?? ""), lastNames().map(([name]) => name));
+  const { fresh, doubtful, tooMany } = judge(friends, [...registered, ...seen, ...watch.doubtful], grown, (name) => unchecked || ["number", "misread"].includes(findPayer(name, payers)?.how ?? ""), result.part ? [] : lastNames().map(([name]) => name));
   if (tooMany) {
     return change({ checkedAt: now, note: `처음 보는 이름이 한꺼번에 ${fresh.length + doubtful.length}명 나와 추가하지 않았습니다. 다른 카카오톡 계정이 아닌지 확인하고 ‘카톡 친구 불러오기’로 추가해 주세요. 추가하지 않으려면 껐다가 다시 켜 주세요.` });
   }
@@ -271,7 +319,8 @@ function take(userId: number, watch: FriendWatch, result: KakaoFriendList) {
     // Also the ones registered by hand: deleted here later, they must not come back.
     const skip = new Set(waiting.map(plain));
     for (const { name } of friends) if (!skip.has(plain(name))) see.run(name);
-    keepNames(friends, lastNames());
+    if (result.part) setSetting("friend_watch_names", JSON.stringify([...lastNames(), ...fresh.map((name) => [name, 0])]));
+    else keepNames(friends, lastNames());
     change({
       total,
       checkedAt: now,
