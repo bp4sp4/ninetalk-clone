@@ -7,20 +7,18 @@ type Question = { title: string; body?: string; yes: string; no?: string; /** So
 type Asked = Question & { answer: (yes: boolean) => void };
 
 /** One question with two buttons. `ask` resolves to the answer; closing it any other way is "no". */
-export function useConfirm(): { ask: (question: Question) => Promise<boolean>; sheet: ReactNode } {
+export function useConfirm(): { ask: (question: Question) => Promise<boolean>; /** Takes the question back: "no". */ dismiss: () => void; sheet: ReactNode } {
   const [asked, setAsked] = useState<Asked | null>(null);
   const ref = useRef<HTMLDialogElement>(null);
   // A question still open when the page goes away counts as "no", so nobody waits for it forever. The page may only be
   // hidden and come back with its state: the question must be gone by then.
   const open = useRef<Asked | null>(null);
-  useEffect(
-    () => () => {
-      open.current?.answer(false);
-      open.current = null;
-      setAsked(null);
-    },
-    [],
-  );
+  const dismiss = useCallback(() => {
+    open.current?.answer(false);
+    open.current = null;
+    setAsked(null);
+  }, []);
+  useEffect(() => dismiss, [dismiss]);
 
   const ask = useCallback(
     (question: Question) =>
@@ -46,6 +44,7 @@ export function useConfirm(): { ask: (question: Question) => Promise<boolean>; s
   };
   return {
     ask,
+    dismiss,
     sheet: asked && (
       <dialog
         ref={ref}

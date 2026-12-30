@@ -83,6 +83,19 @@ export async function fetchLeads(): Promise<{ list: LeadList; body: string }> {
   return { list, body };
 }
 
+/**
+ * Leaves a memo on these people in the office and moves the day to get in touch; "" leaves either as it is. rows: ids from fetchLeads.
+ * The office takes only the owner's own people, and nobody when one of them is not.
+ */
+export async function sendMemo(rows: string[], content: string, contactDate: string): Promise<{ count: number; scheduled: number }> {
+  const late = "오피스의 답이 늦어 저장됐는지 알 수 없습니다. 다시 누르기 전에 오피스에서 메모를 확인해 주세요.";
+  const { status, data, message } = await ask(URL_ && new URL("memo", URL_).href, { rows, content, contactDate }, TIMEOUT_MS, late);
+  const { count, scheduled } = (data ?? {}) as { count?: unknown; scheduled?: unknown };
+  if (status === 200 && data?.ok === true && typeof count === "number" && typeof scheduled === "number") return { count, scheduled };
+  if ([401, 404, 405].includes(status)) throw new OfficeError("오피스에 메모 저장이 아직 없습니다. 오피스가 업데이트되면 쓸 수 있습니다.");
+  throw new OfficeError((data && message) || `오피스가 알 수 없는 답을 보냈습니다 (${status}). 저장됐는지 오피스에서 확인해 주세요.`);
+}
+
 export const WISHES = ["new", "again", "shorter", "softer"] as const;
 export type Wish = (typeof WISHES)[number];
 

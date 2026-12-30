@@ -409,7 +409,7 @@ export function fillByHand(template: string, values: Record<string, string>, fil
     if (Object.hasOwn(values, token) && values[token]) return values[token];
     if (token === CARE_START || token === CARE_END) return left.add(token), token;
     open.add(token);
-    if (Object.hasOwn(fills, token) && fills[token]) return fills[token];
+    if (Object.hasOwn(fills, token) && fills[token].trim()) return fills[token];
     return left.add(token), token;
   });
   return { text, open: [...open], left: [...left] };

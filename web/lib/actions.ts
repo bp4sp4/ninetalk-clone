@@ -10,7 +10,9 @@ import { joinGroup, leaveGroup, mergeFriend, registerFriends, renameFriend } fro
 import { AUTO_TITLE, certainlyNot } from "./daemon";
 import { addJobFiles, closeLostJob, copyStoredFiles, filesOf, insertJob, keepLastResults, loadSendPayload, removeStoredFiles, saveSendResults, storeFiles, type SendPayload, type StoredFile } from "./jobs";
 import { localMode } from "./local-mode";
+import { fillVia } from "./leads";
 import { MESSAGE_BREAK, messagesProblem, NAME_TOKEN, renderMessage, splitMessages } from "./message";
+import { vias } from "./office-leads";
 import { isStudent, tieStudents } from "./student-links";
 import { doubtsNow } from "./students";
 import { SPEED_PRESETS, customSettingError, isSpeedPreset, type SendMode, type SpeedSetting } from "./send-speed";
@@ -588,7 +590,8 @@ export async function createSendJob(formData: FormData): Promise<ActionResult> {
   // Registered twice under one name it is still one chat: it must not get the message twice.
   const recipients = rows.filter((row, index) => row.name !== rows[index - 1]?.name);
 
-  const firstLine = (honorific.split(/\r?\n/)[0] || (files.some((file) => !isImageType(file.type)) ? "파일 메시지" : "사진 메시지")).replaceAll(NAME_TOKEN, "○○").slice(0, 40);
+  const via = vias();
+  const firstLine = fillVia(honorific.split(/\r?\n/)[0] || (files.some((file) => !isImageType(file.type)) ? "파일 메시지" : "사진 메시지"), null).replaceAll(NAME_TOKEN, "○○").slice(0, 40);
 
   // Files first: a job must never exist without the files it was made with.
   const stored = await storeFiles(`hand-${Date.now()}`, files);
@@ -604,7 +607,7 @@ export async function createSendJob(formData: FormData): Promise<ActionResult> {
         friendId: recipient.id,
         name: recipient.name,
         senderType: recipient.sender_type,
-        text: renderMessage(callName(recipient.name), recipient.sender_type, honorific, talkdown),
+        text: fillVia(renderMessage(callName(recipient.name), recipient.sender_type, honorific, talkdown), via.get(recipient.name) ?? null),
       })),
     });
     addJobFiles(id, stored);

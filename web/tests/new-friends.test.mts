@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isWhole, judge, newNames, plain } from "../lib/auto/new-friends.ts";
+import { isWhole, judge, newNames, newOnes, plain } from "../lib/auto/new-friends.ts";
 
 const nobody = () => false;
 const many = (count: number, word: string) => Array.from({ length: count }, (_, i) => ({ name: `${word}${i}` }));
@@ -59,4 +59,29 @@ test("new names on the way through the list, each once", () => {
     { name: "이영희", uncertain: true },
     { name: "박민수", uncertain: false },
   ]);
+});
+
+test("reading from the bottom ends when as many new names are there as the number of friends went up by", () => {
+  const list = (...names: string[]) => names.map((name) => ({ name }));
+  const before = new Set(["한평생", "홍길동", "김하나", "정다운"]);
+  const none = new Set<string>();
+  assert.equal(newOnes(list("한평생", "홍길동"), before, none, 1), null);
+  assert.deepEqual(newOnes(list("한평생", "정새롬", "정다운"), before, none, 1), ["정새롬"]);
+  assert.equal(newOnes(list("한평생", "정새롬", "정다운"), before, none, 2), null);
+  // One of the two is registered here already.
+  assert.deepEqual(newOnes(list("한평생", "정새롬", "정다운"), before, new Set(["한평생"]), 2), ["정새롬"]);
+  assert.equal(newOnes(list("한평생"), before, new Set(["한평생"]), 1), null);
+  // Rows that may not be friends: nobody known followed yet, or more of them than new friends.
+  assert.equal(newOnes(list("한평생", "정새롬"), before, none, 1), null);
+  assert.equal(newOnes(list("한평생", "정새롬", "조은날", "정다운"), before, none, 1), null);
+  // 홍길동 should have been among them: renamed, maybe. 김하나 is further up.
+  assert.equal(newOnes(list("한평생", "정새롬", "정다운"), before, none, 1, ["홍길동"]), null);
+  assert.deepEqual(newOnes(list("한평생", "정새롬", "정다운"), before, none, 1, ["김하나", "한평생"]), ["정새롬"]);
+  // 김하나, not read yet, may be the one with the number now. 김하나0000 is somebody else as far as anybody knows.
+  assert.equal(newOnes(list("한평생", "정하나1234", "정다운"), before, none, 1, ["김하나1234/고졸"]), null);
+  assert.equal(newOnes(list("한평생", "등)김하나1234", "정다운"), before, none, 1, ["김하나"]), null);
+  assert.equal(newOnes(list("한평생", "정 김하나 어머니", "정다운"), before, none, 1, ["김하나"]), null);
+  // 정하준 comes after 정다운: gone.
+  assert.equal(newOnes(list("한평생", "히하준", "정다운"), before, none, 1, ["정하준"]), null);
+  assert.deepEqual(newOnes(list("한평생", "정새롬1234", "정다운"), before, none, 1, ["김하나0000"]), ["정새롬1234"]);
 });

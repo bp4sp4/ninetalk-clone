@@ -4,6 +4,9 @@ import { isCalled, matchesOf, type PayerMatch } from "./payers.ts";
 export const LEAD_KINDS = { hakjeom: "학점은행제", cert: "민간자격증", nationwide: "전국실습반" } as const;
 export type LeadKind = keyof typeof LEAD_KINDS;
 
+/** Could not be reached on the phone: how many times by now, and since when. */
+export type Absent = { round: 1 | 2 | 3; on: string };
+
 export type Lead = {
   name: string;
   /** Last four digits of the phone, "" when the office has none. */
@@ -13,12 +16,31 @@ export type Lead = {
   /** The office has a record that they agreed to advertising messages. */
   agreed: boolean;
   /** Latest first; at least one. next: the day staff planned to get in touch. */
-  rows: { id: string; kind: LeadKind; status: string; next: string | null }[];
+  rows: { id: string; kind: LeadKind; status: string; next: string | null; absent?: Absent; /** Where they saw the course, in words they may read: "당근". Not there when nobody knows. */ via?: string }[];
 };
-export type LeadList = { userId: number; userName: string; people: Lead[] };
+/** A text the office keeps for all staff, with {이름}, {담당자} and {담당자번호}. id: how the office names it in a link. */
+export type OfficeText = { id: string; label: string; text: string };
+export type LeadList = { userId: number; userName: string; people: Lead[]; /** None from an office before 2026-12-29. */ texts: OfficeText[] };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+
+const absentIn = (value: unknown): { absent?: Absent } =>
+  isObject(value) && (value.round === 1 || value.round === 2 || value.round === 3) && /^\d{4}-\d{2}-\d{2}$/.test(text(value.on)) ? { absent: { round: value.round, on: text(value.on) } } : {};
+/** Of somebody with several applications: the latest. */
+export const absentOf = (lead: Lead): Absent | null => lead.rows.flatMap((row) => row.absent ?? []).sort((a, b) => b.on.localeCompare(a.on) || b.round - a.round)[0] ?? null;
+/** Where they came from, as the application says that they are written to about: the one with 부재중, else the latest. */
+export const viaOf = (lead: Lead): string | null => {
+  const at = absentOf(lead);
+  return ((at && lead.rows.find((row) => row.absent && row.absent.on === at.on && row.absent.round === at.round)) ?? lead.rows[0]).via ?? null;
+};
+/** In a text: becomes "당근 통해서", and goes without a trace when nobody knows where they came from. */
+export const VIA_TOKEN = "{대분류 통해서}";
+export const fillVia = (text: string, via: string | null) => (via ? text.replaceAll(VIA_TOKEN, () => `${via} 통해서`) : text.replaceAll(`${VIA_TOKEN} `, "").replaceAll(VIA_TOKEN, ""));
+
+/** The office's text for that round, by its id. */
+export const absentTextId = (round: Absent["round"]) => `absent${round}`;
+export const isAbsentText = (id: string) => /^absent[123]$/.test(id);
 
 /** null when the answer is not the expected shape: people missing from half a list would look like people who left. */
 export function parseLeads(body: unknown): LeadList | null {
@@ -29,13 +51,20 @@ export function parseLeads(body: unknown): LeadList | null {
     const rows: Lead["rows"] = [];
     for (const row of item.rows) {
       if (!isObject(row) || !text(row.id) || !Object.hasOwn(LEAD_KINDS, text(row.kind))) return null;
-      rows.push({ id: text(row.id), kind: text(row.kind) as LeadKind, status: text(row.status) || "상태 없음", next: /^\d{4}-\d{2}-\d{2}$/.test(text(row.next)) ? text(row.next) : null });
+      rows.push({ id: text(row.id), kind: text(row.kind) as LeadKind, status: text(row.status) || "상태 없음", next: /^\d{4}-\d{2}-\d{2}$/.test(text(row.next)) ? text(row.next) : null, ...absentIn(row.absent), ...(text(row.via) && { via: text(row.via).slice(0, 20) }) });
     }
     if (rows.length === 0) return null;
     people.push({ name: text(item.name), last4: /^\d{4}$/.test(text(item.last4)) ? text(item.last4) : "", mid4: /^\d{4}$/.test(text(item.mid4)) ? text(item.mid4) : "", agreed: item.agreed === true, rows });
   }
-  return { userId: body.user.id, userName: text(body.user.name), people };
+  const texts = (Array.isArray(body.texts) ? body.texts : []).flatMap((item): OfficeText[] =>
+    isObject(item) && /^\w{1,30}$/.test(text(item.id)) && text(item.label) && text(item.text) && text(item.text).length <= 2000 ? [{ id: text(item.id), label: text(item.label).slice(0, 20), text: text(item.text) }] : [],
+  );
+  return { userId: body.user.id, userName: text(body.user.name), people, texts };
 }
+
+/** The most people the office takes a memo for at once. */
+export const MEMO_MOST = 200;
+export const MEMO_LENGTH = 2000;
 
 export const numberOf = ({ mid4, last4 }: Lead) => (mid4 ? `${mid4}-${last4}` : last4);
 

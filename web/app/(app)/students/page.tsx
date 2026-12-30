@@ -9,6 +9,8 @@ import { requireUser } from "@/lib/auth";
 import { isActive, veteransOf, weekNotes } from "@/lib/auto/rules";
 import { allCareStudents, autoOffStudents, currentSnapshot, doubtsNow, loadProblem, messagedToday, refreshSnapshot, snapshotProblem, studentLinks } from "@/lib/students";
 import { groupsOn } from "@/lib/today";
+import { absentOf } from "@/lib/leads";
+import { linkSure, officeTexts, storedLeads, vias } from "@/lib/office-leads";
 import { NoStudents } from "./no-students";
 import { StudentsView, type Student } from "./students-view";
 
@@ -60,6 +62,15 @@ async function StudentsPanel() {
   const friendGroups = (await getGroups())
     .map(({ id, label }) => ({ id, name: label, names: friends.filter((friend) => friend.groupIds.includes(id)).map((friend) => friend.name) }))
     .filter((group) => group.names.length > 0);
+  const texts = await officeTexts();
+  const leads = storedLeads();
+  const matches = leads?.people.some(absentOf) ? linkSure(leads, friends.map((friend) => friend.name)) : [];
+  const absent = matches.flatMap((match, index) => {
+    const { name, rows } = leads!.people[index];
+    const since = absentOf(leads!.people[index]);
+    return since ? [{ ...since, key: rows[0].id, name, kakaoName: match.state === "linked" ? match.kakaoName : null }] : [];
+  });
+  const via = vias();
   // By hand, the 행정 절차 text is about the period that is open or comes next.
   const period = rules.find((rule) => rule.kind === "admin")!.periods.filter((item) => item.to >= today).sort((a, b) => a.from.localeCompare(b.from))[0];
   return (
@@ -73,6 +84,9 @@ async function StudentsPanel() {
       friendNames={friends.map((friend) => friend.name)}
       payers={snapshot.payers ?? []}
       templates={rules.map((rule) => ({ label: RULE_INFO[rule.kind].label, text: rule.text }))}
+      officeTexts={texts}
+      vias={via}
+      absent={absent.sort((a, b) => b.on.localeCompare(a.on))}
       savedTexts={await getSavedTexts()}
       manager={snapshot.manager}
       syncedAt={snapshot.syncedAt}

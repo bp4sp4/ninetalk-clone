@@ -168,6 +168,12 @@ export async function saveSender(name: string, phone: string): Promise<ActionRes
   return { ok: true, message: "저장했습니다." };
 }
 
+/** Only the number, from a page that writes by hand. */
+export async function savePhone(phone: string): Promise<ActionResult> {
+  if (!String(phone).trim()) return { ok: false, error: "전화번호를 적어 주세요. 예: 010-1234-5678" };
+  return saveSender(getSetting("sender_name") ?? "", String(phone));
+}
+
 export async function saveDailyLimit(limit: number): Promise<ActionResult> {
   await requireUser();
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) return { ok: false, error: "하루 한도는 1~500명 사이로 정해 주세요." };
