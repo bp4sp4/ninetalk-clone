@@ -131,7 +131,8 @@ sealed class FriendSync
                 if (qt is not null)
                 {
                     var sender = new QtSender(qt, new SendSession(Write, cts.Token));
-                    await sender.WhileSearchingAsync(() => LookUpAsync(sender.FindAsync));
+                    var wanted = people.SelectMany(texts => texts).ToList();
+                    await sender.WhileSearchingAsync(() => LookUpAsync(text => sender.FindAsync(text, wanted)));
                 }
                 else
                 {
@@ -164,8 +165,8 @@ sealed class FriendSync
                                 foreach (var friend in same.Skip(here)) Add(friend);
                             }
                             works |= hits.Count > 0;
-                            // Not what is still there from the search before.
-                            if (hits.Any(hit => hit is null || (hit.Guess?.Candidates ?? new[] { hit.Name }).Any(name => Plain(name).Contains(Plain(text), StringComparison.Ordinal)))) break;
+                            // One of this person's: found by an earlier text perhaps, but shown only now.
+                            if (hits.Any(hit => hit is null || (hit.Guess?.Candidates ?? new[] { hit.Name }).Any(name => texts.Any(one => KakaoNames.Holds(name, one))))) break;
                         }
                         lock (gate) searched++;
                     }

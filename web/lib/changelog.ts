@@ -6,6 +6,11 @@ export type Change = { version: string; date: string; points: string[] };
 
 export const CHANGELOG: readonly Change[] = [
   {
+    version: "0.1.33",
+    date: "2026-12-30",
+    points: ["카카오톡 검색 결과가 늦게 뜨는 PC에서도 ‘카톡에서 찾기’가 친구를 놓치지 않게 했어요."],
+  },
+  {
     version: "0.1.32",
     date: "2026-12-30",
     points: [

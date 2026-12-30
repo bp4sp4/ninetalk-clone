@@ -23,6 +23,18 @@ static class KakaoNames
     public static bool Same(string title, string name) =>
         string.Concat(title.Where(c => !char.IsWhiteSpace(c))) == string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
 
+    /// <summary>Whether a friend's name holds a text that was searched for, spaces aside. Names from a Mac or iPhone can come with their letters taken apart.</summary>
+    public static bool Holds(string name, string text)
+    {
+        static string Plain(string value)
+        {
+            try { value = value.Normalize(); }
+            catch (ArgumentException) { } // half an emoji
+            return string.Concat(value.Where(c => !char.IsWhiteSpace(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format));
+        }
+        return Plain(name).Contains(Plain(text), StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// Where a chat title and a name part, for the log without either of them: how many letters agree (spaces
     /// aside) and what kind of letter comes next on each side. Symbols get their code (an ellipsis, a full-width
