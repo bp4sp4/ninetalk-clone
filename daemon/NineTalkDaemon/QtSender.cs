@@ -102,7 +102,15 @@ sealed class QtSender(QtKakao start, SendSession job)
 
     // ---- looking friends up without sending ----------------------------------
 
-    const int NobodyMs = 1500;
+    /// <summary>
+    /// How long to wait before a search found nobody. With thousands of friends the results can take seconds: twice as
+    /// long as the slowest answer so far. Longest while the friends of the search before are still there.
+    /// </summary>
+    const int NobodyFirstMs = 3000, NobodyMinMs = 1500, NobodyMaxMs = 5000;
+    int NobodyMs => answered ? Math.Clamp(slowest * 2, NobodyMinMs, NobodyMaxMs) : NobodyFirstMs;
+    int slowest;
+    /// <summary>Friends given back so far: their rows are still there when the next text is put in, which is not late.</summary>
+    readonly HashSet<string> given = new();
     /// <summary>The search answered before: an empty result means nobody.</summary>
     bool answered;
 
@@ -130,9 +138,13 @@ sealed class QtSender(QtKakao start, SendSession job)
         }
     }
 
-    /// <summary>The friends the search shows for a text. Nothing is clicked in the results.</summary>
-    public async Task<List<FriendName?>> FindAsync(string text)
+    /// <summary>
+    /// The friends the search shows for a text. Nothing is clicked in the results. wanted: all texts that are looked for,
+    /// one after the other: the result of the one before may come up only now, and its friends are given back too.
+    /// </summary>
+    public async Task<List<FriendName?>> FindAsync(string text, IReadOnlyCollection<string> wanted)
     {
+        var late = new Dictionary<string, int>(); // name -> how many friends of that name one look showed
         for (int round = 0; ; round++)
         {
             job.Stop.ThrowIfCancellationRequested();
@@ -152,22 +164,42 @@ sealed class QtSender(QtKakao start, SendSession job)
             await GiveBackAsync();
 
             var rows = new List<Found>();
-            int same = 0;
-            for (var clock = Stopwatch.StartNew(); clock.ElapsedMilliseconds < 7000;)
+            var names = new List<string>();
+            int same = 0, seen = -1, nudge = 1000;
+            var clock = Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 7000)
             {
                 await Task.Delay(150, job.Stop);
                 var next = Look();
                 same = SameRows(next, rows) ? same + 1 : 0;
                 rows = next;
-                bool sure = rows.Any(found => found.Row.IsFriend) && !SameRows(rows, before);
-                if (same >= 3 && clock.ElapsedMilliseconds >= (sure ? 600 : NobodyMs)) break;
+                names = rows.Where(found => found.Row.IsFriend).Select(found => QtFriendWalk.NameOf(found.Row.Text)).ToList();
+                // Counted while nothing moves only: a row can be reported twice while the results change.
+                if (same >= 1)
+                    foreach (var group in names.Where(name => !given.Contains(name) && wanted.Any(other => KakaoNames.Holds(name, other))).GroupBy(name => name))
+                        late[group.Key] = Math.Max(late.GetValueOrDefault(group.Key), group.Count());
+                bool fresh = !SameRows(rows, before);
+                // Only what holds the text: rows still there from the last search do not.
+                bool hit = names.Any(name => KakaoNames.Holds(name, text));
+                if (hit && fresh && seen < 0) seen = (int)clock.ElapsedMilliseconds;
+                int enough = hit && fresh ? 600 : !hit && !fresh && names.Count > 0 ? NobodyMaxMs : round > 0 ? NobodyMinMs : NobodyMs;
+                if (same >= 3 && clock.ElapsedMilliseconds >= enough) break;
+                // KakaoTalk does not always report the rows it shows until they are laid out anew.
+                if (!hit && clock.ElapsedMilliseconds >= nudge)
+                {
+                    kakao.Nudge();
+                    nudge += 1000;
+                }
             }
-            var names = rows.Where(found => found.Row.IsFriend).Select(found => QtFriendWalk.NameOf(found.Row.Text)).ToList();
-            // Only what holds the text: rows still there from the last search do not.
-            static string Plain(string name) => string.Concat(name.Where(c => !char.IsWhiteSpace(c)));
-            var hits = names.Where(name => Plain(name).Contains(Plain(text), StringComparison.Ordinal)).Select(name => (FriendName?)new FriendName(name, false)).ToList();
+            var hits = names.Where(name => KakaoNames.Holds(name, text)).ToList();
+            // No names in the log: only what kinds of rows there were, and how long it took.
+            log($"  찾기: 맞는 친구 {hits.Count}명, 늦게 나온 친구 {late.Keys.Except(hits).Count()}명, {clock.ElapsedMilliseconds}ms ({string.Join(", ", rows.GroupBy(found => found.Row.Kind).Select(g => $"{g.Key} {g.Count()}"))})");
+            if (seen >= 0) slowest = Math.Max(slowest, seen);
+            if (late.Keys.Except(hits).Any()) slowest = Math.Max(slowest, NobodyMaxMs / 2); // slower than was waited for
             if (hits.Count > 0) answered = true;
-            if (hits.Count > 0 || answered || round > 0) return hits;
+            foreach (var (name, times) in late) hits.AddRange(Enumerable.Repeat(name, Math.Max(0, times - hits.Count(one => one == name))));
+            given.UnionWith(hits);
+            if (hits.Count > 0 || answered || round > 0) return hits.Select(name => (FriendName?)new FriendName(name, false)).ToList();
             typing = !typing; // perhaps KakaoTalk did not notice the text: once more, put in the other way
         }
     }
