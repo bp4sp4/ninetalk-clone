@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { absentOf, fillVia, matchLeads, parseLeads, quickChecks, searchTexts, viaOf, type Lead } from "../lib/leads.ts";
+import { absentOf, fillVia, isSame, matchLeads, parseLeads, quickChecks, searchTexts, viaOf, type Lead } from "../lib/leads.ts";
 
 let id = 0;
 const lead = (name: string, last4 = "", rowIds = [`h${++id}`], mid4 = ""): Lead => ({ name, last4, mid4, agreed: true, rows: rowIds.map((row) => ({ id: row, kind: "hakjeom", status: "상담대기", next: null })) });
@@ -142,4 +142,12 @@ test("{대분류 통해서}: where they came from, or nothing at all", () => {
   // The one that could not be reached is what the text is about.
   assert.equal(read(row("h1", { via: "당근" }), row("h2", { via: "네이버", absent: { round: 1, on: "2026-12-30" } })), "네이버");
   assert.equal(read(row("h1"), row("h2", { via: "네이버" })), null);
+});
+
+test("where somebody came from may stand before the name without a bracket", () => {
+  const hong = lead("홍길동", "1234", undefined, "5678");
+  for (const friend of ["당근 홍길동 5678 고졸 사복", "구글 고졸 홍길동 1234", "당근/홍길동/5678", "당근홍길동 5678", "당근 등사복)홍길동 5678", "당근 홍길동 5678".normalize("NFD")]) assert.equal(isSame(hong, friend), true, friend);
+  for (const friend of ["김철수 홍길동 5678", "당근 김철수 홍길동 5678", "당근 홍길동 어머니 5678", "당근 홍길동 9999", "당근 홍길동", "김철수 당근 홍길동 5678", "당근 남홍길동 5678", "당근남홍길동 5678"]) assert.equal(isSame(hong, friend), false, friend);
+  assert.deepEqual(states([hong], ["당근 홍길동 5678 고졸 사복"]), [{ state: "sure", kakaoName: "당근 홍길동 5678 고졸 사복" }]);
+  assert.equal(searchTexts([hong], ["당근 홍길동 5678 고졸"])(hong)[0], "홍길동 5678");
 });

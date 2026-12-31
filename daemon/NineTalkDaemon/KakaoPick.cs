@@ -59,7 +59,8 @@ static class KakaoNames
         return $"공백 빼고 앞 {same}자 같음, 다음: 제목 {Kind(a, same)} / 이름 {Kind(b, same)}";
     }
 
-    static readonly Regex Label = new(@"^[^)\]）】\s0-9]*[)\]）】]\s*", RegexOptions.Compiled);
+    /// <summary>What comes before a name: "등사복)", "[사복] ", and without a bracket only words that are nobody's name ("당근 홍길동 5678"). The same words as TAGS in web/lib/payers.ts.</summary>
+    static readonly Regex Label = new(@"^(?:(?:(?:당근마켓|당근|맘카페|네이버|인스타그램|인스타|페이스북|페북|카카오|구글|토스|틱톡|캐시워크|캐시슬라이드|바로취업|블로그|유튜브|등사복|등보육|고졸|대졸)(?:[\s/_.,·|-]+|(?=(?!마켓|그램|뱅크|페이|스토리|쇼핑)[가-힣]{2,4}[^\p{L}0-9]*[0-9]{4})))+(?=[\p{L}(\[（【]))?(?:[^)\]）】\s0-9]*[)\]）】]\s*)?", RegexOptions.Compiled);
     static readonly Regex Relative = new(@"^\s*(어머니|아버지|어머|아버|부모|엄마|아빠|남편|아내|보호자|학부모|이모|삼촌|언니|오빠|누나|형|동생|딸|아들|친구|소개|지인)", RegexOptions.Compiled);
 
     /// <summary>Said anywhere else, it is somebody of the family: "홍길동(어머니)", "홍길동 1234 와이프", "[엄마]홍길동".</summary>
@@ -81,7 +82,7 @@ static class KakaoNames
         for (int at = text.IndexOf(wanted, StringComparison.Ordinal); at >= 0; at = text.IndexOf(wanted, at + 1, StringComparison.Ordinal))
         {
             var (before, after) = (text[..at], text[(at + wanted.Length)..]);
-            if (before.Length > 0 && char.IsLetter(before[^1]) || after.Length > 0 && char.IsLetter(after[0]) || Relative.IsMatch(after)) continue;
+            if (at != label && before.Length > 0 && char.IsLetter(before[^1]) || after.Length > 0 && char.IsLetter(after[0]) || Relative.IsMatch(after)) continue;
             if (Family.IsMatch(before) || Family.IsMatch(after) || MoreNames.IsMatch(after)) continue;
             if (!before.Any(char.IsLetter) || at == label) return true;
         }

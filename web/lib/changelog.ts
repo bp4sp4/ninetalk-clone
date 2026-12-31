@@ -6,6 +6,15 @@ export type Change = { version: string; date: string; points: string[] };
 
 export const CHANGELOG: readonly Change[] = [
   {
+    version: "0.1.34",
+    date: "2026-12-31",
+    points: [
+      "카톡 이름이 ‘당근 홍길동 5678’처럼 유입 경로로 시작해도 오피스 담당과 자동으로 연결돼요.",
+      "이런 친구에게 보낼 때 {이름} 자리에 ‘당근’이 빠지고 이름만 들어가요.",
+      "‘카톡에서 찾기’에서 이름이 조금 다른 친구가 나오면, 말없이 넘기지 않고 누구인지 보여줘요.",
+    ],
+  },
+  {
     version: "0.1.33",
     date: "2026-12-30",
     points: ["카카오톡 검색 결과가 늦게 뜨는 PC에서도 ‘카톡에서 찾기’가 친구를 놓치지 않게 했어요."],

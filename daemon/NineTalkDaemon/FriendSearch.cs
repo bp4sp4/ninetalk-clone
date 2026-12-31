@@ -15,6 +15,7 @@ sealed class FriendSearch : IDisposable
     readonly double s;
     Bitmap? previous; // what the search list showed last
     int answers;
+    string lastText = "";
 
     public FriendSearch(KakaoWindow kakao, CancellationToken ct)
     {
@@ -100,8 +101,15 @@ sealed class FriendSearch : IDisposable
         ct.ThrowIfCancellationRequested();
         Check();
         bool afterMiss = Rows == 0;
-        // After a search that found nobody, this may be its result, drawn late: then it goes away again.
-        if (await RowsAsync(text) > 0 && afterMiss) await StillThereAsync();
+        var before = lastText;
+        lastText = text;
+        // After a search that found nobody, this may be its result, drawn late: then it goes away again, and is what
+        // that search was for.
+        if (await RowsAsync(text) > 0 && afterMiss)
+        {
+            using var late = new Bitmap(previous!);
+            if (await StillThereAsync() == 0 && before.Length > 0) return FriendListReader.ReadFound(late, s, before);
+        }
         return previous is null ? new List<FriendName?>() : FriendListReader.ReadFound(previous, s, text);
     }
 }

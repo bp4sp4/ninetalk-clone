@@ -7,6 +7,7 @@ import type { Person } from "./office-view";
 
 export type Finding = { on: boolean; done: number; total: number; note: string; ok: boolean };
 const POLL_MS = 700;
+const SHOWN = 5;
 
 /** Follows a search for new friends (lib/auto/find.ts), also one that was started before this page was opened. */
 export function useFinding(start: Finding) {
@@ -105,6 +106,11 @@ export function FindPanel({ finding, result, people, pending, onStop, onClose, o
         </>
       )}
       {result && result.doubtful.length > 0 && <p className="mt-3 text-sm text-warn">{result.doubtful.join(", ")}: 같은 이름이 둘이거나 정확히 읽지 못해 추가하지 않았어요. ‘카톡 친구’ 화면에서 직접 추가해 주세요.</p>}
+      {result && result.others.length > 0 && (
+        <p className="mt-3 text-sm text-warn">
+          {result.others.slice(0, SHOWN).join(", ") + (result.others.length > SHOWN ? ` 외 ${result.others.length - SHOWN}명` : "")}: 검색에는 나왔지만 이름이 조금 달라 추가하지 않았어요. 맞는 분이면 ‘카톡 친구’ 화면에서 추가한 뒤 연결해 주세요.
+        </p>
+      )}
       {result && result.unreadable > 0 && <p className="mt-3 text-sm text-warn">이름을 읽지 못한 친구가 {result.unreadable}명 있어요. ‘카톡 친구’ 화면에서 직접 추가해 주세요.</p>}
       {there.length > 0 && (
         <div className="mt-3 text-sm">
