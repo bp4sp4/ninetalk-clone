@@ -138,7 +138,14 @@ sealed class FriendSync
                 {
                     await FriendListReader.OnFriendTabAsync(kakao!, async () =>
                     {
-                        using (var search = new FriendSearch(kakao!, cts.Token)) await LookUpAsync(search.FindAsync);
+                        using (var search = new FriendSearch(kakao!, cts.Token)) 
+                            await LookUpAsync(async text =>
+                            {
+                                var took = System.Diagnostics.Stopwatch.StartNew();
+                                var hits = await search.FindAsync(text);
+                                Write($"  찾기: 나온 친구 {hits.Count}명, 이름 못 읽음 {hits.Count(hit => hit is null)}명, {took.ElapsedMilliseconds}ms"); // no names
+                                return hits;
+                            });
                         // What was read off the screen is looked up as a whole, like the names of the list.
                         await CheckAsync(Found());
                     }, cts.Token);

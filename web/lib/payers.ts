@@ -24,9 +24,15 @@ const plain = (text: string) => text.normalize("NFC").toLowerCase().trim();
  * "김철수 5555 (소개)홍길동 1234" the friend is 김철수.
  */
 type Label = { text: string; label: string };
+/**
+ * What staff write before a name without a bracket: "당근 홍길동 5678 고졸". Only words that are nobody's name ("사복" could be),
+ * and right against the name only with a number behind it, as a lost space reads. The same words as Label in KakaoPick.cs.
+ */
+const TAGS = "(?:(?:당근마켓|당근|맘카페|네이버|인스타그램|인스타|페이스북|페북|카카오|구글|토스|틱톡|캐시워크|캐시슬라이드|바로취업|블로그|유튜브|등사복|등보육|고졸|대졸)(?:[\\s/_.,·|-]+|(?=(?!마켓|그램|뱅크|페이|스토리|쇼핑)[가-힣]{2,4}[^\\p{L}\\d]*\\d{4})))+";
+const TAGS_FIRST = new RegExp(`^${TAGS}(?=[\\p{L}(\\[（【])`, "u");
 const labelOf = (kakaoName: string): Label => {
   const text = plain(kakaoName);
-  return { text, label: text.replace(/^[^)\]）】\s\d]*[)\]）】]\s*/, "") };
+  return { text, label: text.replace(TAGS_FIRST, "").replace(/^[^)\]）】\s\d]*[)\]）】]\s*/, "") };
 };
 
 /**
@@ -35,7 +41,8 @@ const labelOf = (kakaoName: string): Label => {
  */
 export function callName(kakaoName: string): string {
   const name = kakaoName.normalize("NFC").trim();
-  const label = name.replace(/^[(\[（【]?[^()[\]（）【】\s\d]*[)\]）】]\s*(?=\S)/, "");
+  // Only with a number, as staff write friends: "토스 고객센터" is no 고객센터.
+  const label = (/\d{4}/.test(name) ? name.replace(TAGS_FIRST, "") : name).replace(/^[(\[（【]?[^()[\]（）【】\s\d]*[)\]）】]\s*(?=\S)/, "");
   const called = label
     .replace(/^[^\p{L}]+/u, "")
     .replace(/^[ㄱ-ㅎㅏ-ㅣ]+[\s._-]*(?=[가-힣])/, "") // a mark to sort the friend list by
@@ -68,9 +75,10 @@ function compare({ text, label }: Label, { name: payerName, last4, mid4 = "" }: 
     const before = text.slice(0, at);
     const after = text.slice(at + name.length);
     // A word of its own: "김민준" is not in "김민준서".
-    if (LETTER.test(before.at(-1) ?? "") || LETTER.test(after[0] ?? "")) continue;
+    const labelled = text.length - label.length === at;
+    if ((!labelled && LETTER.test(before.at(-1) ?? "")) || LETTER.test(after[0] ?? "")) continue;
     // Behind another word it may be who introduced this friend.
-    const first = !LETTER.test(before) || text.length - label.length === at;
+    const first = !LETTER.test(before) || labelled;
     const number = NUMBER_AFTER.exec(after)?.[1];
     const [, area, middle, end] = BOTH_AFTER.exec(after) ?? [];
     const one = number ?? NUMBER_BEFORE.exec(before)?.[1];
@@ -141,9 +149,10 @@ export function isCalled(kakaoName: string, name: string): boolean {
   for (let at = text.indexOf(wanted); at >= 0; at = text.indexOf(wanted, at + 1)) {
     const before = text.slice(0, at);
     const after = text.slice(at + wanted.length);
-    if (LETTER.test(before.at(-1) ?? "") || LETTER.test(after[0] ?? "") || RELATIVE.test(after)) continue;
+    const labelled = text.length - label.length === at;
+    if ((!labelled && LETTER.test(before.at(-1) ?? "")) || LETTER.test(after[0] ?? "") || RELATIVE.test(after)) continue;
     if (FAMILY.test(before) || FAMILY.test(after) || MORE_NAMES.test(after)) continue;
-    if (!LETTER.test(before) || text.length - label.length === at) return true;
+    if (!LETTER.test(before) || labelled) return true;
   }
   return false;
 }
